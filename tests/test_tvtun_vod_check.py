@@ -733,6 +733,208 @@ def test_normal_scan_uses_resolve_ids_and_resolve_first():
     assert call["ids"] == (), "fără resolve_ids explicite la scanarea programată"
 
 
+# ---------- FAZA 3C.2: validare URL, identificare neambiguă, canal șters, consumator ----------
+
+def _run_resolve_finished_with_entry(driver, e, prog_id, vod_result, future_state="done"):
+    """Varianta care setează store.get să întoarcă `e` (pentru testele FAZA 3C.2)."""
+    from concurrent.futures import Future
+    import tvtester.ui.tvtun_driver as td
+    driver.store.get = mock.Mock(return_value=e)
+    fut = Future()
+    driver.slots[e.key] = td.ScanSlot(fut, time.monotonic(), manual=False,
+                                       timeout=60.0, individual=True, prog_id=prog_id)
+    if future_state == "done":
+        fut.set_result(vod_result)
+    elif future_state == "cancelled":
+        fut.cancel()
+    elif future_state == "exception":
+        fut.set_exception(RuntimeError("eroare simulată"))
+    driver._resolve_finished(e.key, driver.slots.pop(e.key))
+    outcomes = []
+    while not driver._resolve_results.empty():
+        outcomes.append(driver._resolve_results.get_nowait())
+    return outcomes
+
+
+def test_resolve_url_http_valid():
+    """URL HTTP valid -> success=True, stream_url păstrat."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn.example.com/1.m3u8", "referer": "R"}]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert len(outcomes) == 1
+    assert outcomes[0].success is True
+    assert outcomes[0].stream_url == "http://cdn.example.com/1.m3u8"
+
+
+def test_resolve_url_https_valid():
+    """URL HTTPS valid -> success=True."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "https://cdn.example.com/1.m3u8", "referer": "R"}]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert outcomes[0].success is True
+
+
+def test_resolve_url_empty_is_failure():
+    """URL gol -> success=False, stream_url=''."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "", "referer": ""}]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert outcomes[0].success is False
+    assert outcomes[0].stream_url == ""
+    assert "gol" in outcomes[0].reason or "URL" in outcomes[0].reason
+
+
+def test_resolve_url_invalid_scheme_is_failure():
+    """URL cu schemă neacceptată (ftp) -> success=False."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "ftp://cdn.example.com/1.m3u8", "referer": "R"}]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert outcomes[0].success is False
+    assert outcomes[0].stream_url == "", "URL invalid nu e păstrat în rezultatul publicat"
+
+
+def test_resolve_url_javascript_scheme_is_failure():
+    """URL javascript: -> success=False."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "javascript:alert(1)", "referer": "R"}]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert outcomes[0].success is False
+
+
+def test_resolve_url_not_a_url_is_failure():
+    """Text nenul dar nenume URL -> success=False."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "not-a-url", "referer": "R"}]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert outcomes[0].success is False
+
+
+def test_resolve_ambiguous_duplicate_prog_id():
+    """Două intrări cu același prog_id -> eșec de identificare ambiguă."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD", "vod": [
+        {"prog_id": "1", "title": "F1a", "stream_url": "http://cdn.example.com/1a.m3u8", "referer": "R1"},
+        {"prog_id": "1", "title": "F1b", "stream_url": "http://cdn.example.com/1b.m3u8", "referer": "R1"},
+    ]}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert len(outcomes) == 1
+    assert outcomes[0].success is False
+    assert "ambigu" in outcomes[0].reason.lower()
+
+
+def test_resolve_channel_deleted_before_finish_no_result_published():
+    """Canalul șters înainte de finalizare -> niciun rezultat publicat."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    # store.get întoarce None (canalul a fost șters)
+    from concurrent.futures import Future
+    import tvtester.ui.tvtun_driver as td
+    driver.store.get = mock.Mock(return_value=None)
+    fut = Future()
+    fut.set_result({"reason": "", "mode": "VOD",
+                    "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn.example.com/1.m3u8", "referer": "R"}]})
+    driver.slots["a"] = td.ScanSlot(fut, time.monotonic(), manual=False,
+                                     timeout=60.0, individual=True, prog_id="1")
+    driver._resolve_finished("a", driver.slots.pop("a"))
+    assert driver._resolve_results.empty(), "rezultatul nu e publicat pentru canalul șters"
+
+
+def test_resolve_preserves_real_anti_bot_reason():
+    """Motivul real anti-bot al scanării e păstrat, nu înlocuit cu generic."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "anti-bot: HTTP 429 pe pagina principală", "mode": "VOD", "vod": []}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert len(outcomes) == 1
+    assert outcomes[0].success is False
+    assert "anti-bot" in outcomes[0].reason, "motivul real e păstrat"
+
+
+def test_resolve_preserves_timeout_reason():
+    """Motivul timeout e păstrat, nu înlocuit cu generic."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "timp depășit (90 s)", "mode": "VOD", "vod": []}
+    outcomes = _run_resolve_finished_with_entry(driver, e, "1", vod)
+    assert outcomes[0].success is False
+    assert "timp depășit" in outcomes[0].reason
+
+
+def _publish_resolve(driver, e, prog_id, vod_result):
+    """Publică un rezultat în coada `_resolve_results` FĂRĂ a-l drena."""
+    from concurrent.futures import Future
+    import tvtester.ui.tvtun_driver as td
+    driver.store.get = mock.Mock(return_value=e)
+    fut = Future()
+    fut.set_result(vod_result)
+    driver.slots[e.key] = td.ScanSlot(fut, time.monotonic(), manual=False,
+                                       timeout=60.0, individual=True, prog_id=prog_id)
+    driver._resolve_finished(e.key, driver.slots.pop(e.key))
+
+
+def test_get_resolve_results_all():
+    """get_resolve_results(limit=0) preia toate rezultatele."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD", "vod": [
+        {"prog_id": "1", "title": "F1", "stream_url": "http://cdn.example.com/1.m3u8", "referer": "R"}]}
+    _publish_resolve(driver, e, "1", vod)
+    results = driver.get_resolve_results()
+    assert len(results) == 1
+    assert results[0].success is True
+    # coada e goală după preluare
+    assert driver._resolve_results.empty()
+
+
+def test_get_resolve_results_limited():
+    """get_resolve_results(limit=2) preia maxim 2, restul rămâne în coadă."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD", "vod": [
+        {"prog_id": "1", "title": "F1", "stream_url": "http://cdn.example.com/1.m3u8", "referer": "R"}]}
+    for _ in range(3):
+        _publish_resolve(driver, e, "1", vod)
+    results = driver.get_resolve_results(limit=2)
+    assert len(results) == 2
+    # rămâne 1 în coadă
+    assert driver._resolve_results.qsize() == 1
+    remaining = driver.get_resolve_results()
+    assert len(remaining) == 1
+
+
+def test_get_resolve_results_empty_queue():
+    """Coadă goală -> listă goală."""
+    driver, browser = _make_driver_with_browser()
+    assert driver.get_resolve_results() == []
+    assert driver.get_resolve_results(limit=5) == []
+
+
+def test_get_resolve_results_single_consumption():
+    """Un rezultat se consumă o singură dată."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    vod = {"reason": "", "mode": "VOD", "vod": [
+        {"prog_id": "1", "title": "F1", "stream_url": "http://cdn.example.com/1.m3u8", "referer": "R"}]}
+    _publish_resolve(driver, e, "1", vod)
+    first = driver.get_resolve_results()
+    assert len(first) == 1
+    second = driver.get_resolve_results()
+    assert second == [], "al doilea consum întoarce coadă goală"
+
+
 def test_resolve_finished_extracts_requested_prog_id_from_list():
     """Dintr-o listă cu mai multe VOD-uri se extrage doar cel solicitat."""
     driver, browser = _make_driver_with_browser()

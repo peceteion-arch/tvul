@@ -27,6 +27,7 @@ from ..catalog.monitor import Monitor, format_wait, policy_from_settings, second
 from ..catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry
 from ..models import Kind
 from ..recheck import CheckResult, check_stream
+from ..util import is_http_url
 from .monitor_driver import CaptureSlot
 
 
@@ -315,9 +316,23 @@ class TvTunDriver:
         `Monitor.on_check()` sau `Monitor.on_capture_result()`.
         Rezultatul este transmis printr-o coadă internă (`_resolve_results`);
         store-ul nu este modificat.
+
+        Puncte de atenție:
+        - Canalul șters înainte de finalizare -> nu se publică niciun rezultat.
+        - Anulare -> nu se publică niciun rezultat.
+        - URL valid doar dacă trece prin `is_http_url`.
+        - Identificare neambiguă: exact o potrivire după `prog_id`.
         """
         entry = self.store.get(key)
         name = entry.display_name if entry else key
+
+        # Canalul a fost șters între timp: nu publică niciun rezultat
+        if entry is None:
+            self.app.log_line(
+                Kind.WARNING,
+                f"{name}: canalul a fost șters înainte de finalizarea rezoluției {slot.prog_id}.",
+            )
+            return
 
         # Anulare: operația a fost oprită — nu publică niciun rezultat
         if slot.future.cancelled():
@@ -335,38 +350,83 @@ class TvTunDriver:
             self.tab.refresh_row(key)
             return
 
-        reason = result.get("reason") or ""
+        # Păstrează motivul real al eșecului de scanare (anti-bot, timeout, eroare engine)
+        scan_reason = result.get("reason") or ""
         vod_list = result.get("vod") or []
-        # selectează EXCLUSIV elementul cu prog_id-ul solicitat (nu acceptă URL-uri de la alți programe)
-        vod_entry = next(
-            (v for v in vod_list if str(v.get("prog_id", "")).strip() == slot.prog_id),
-            None,
-        )
-        stream_url = (vod_entry or {}).get("stream_url", "")
-        referer = (vod_entry or {}).get("referer", "")
-        title = (vod_entry or {}).get("title", "")
 
-        success = bool(stream_url)
-        if not success:
-            if vod_entry is None:
-                reason = f"programul {slot.prog_id} lipsește din lista returnată"
-            elif not stream_url:
-                reason = "URL gol pentru programul solicitat"
-            if reason and not reason.lower().startswith(("anti-bot", "eroare")):
-                reason = reason or result.get("reason") or "rezoluție eșuată"
+        # Identificare neambiguă: toate elementele cu prog_id-ul solicitat
+        matches = [v for v in vod_list if str(v.get("prog_id", "")).strip() == slot.prog_id]
+
+        if len(matches) > 1:
+            # Mai multe intrări cu același prog_id: identificare ambiguă
+            outcome = VodResolveResult(
+                entry_key=key, prog_id=slot.prog_id,
+                success=False,
+                reason="identificare ambiguă: mai multe intrări cu același prog_id",
+            )
+            self._resolve_results.put(outcome)
+            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({outcome.reason}).")
+            self.tab.refresh_row(key)
+            return
+
+        if not matches:
+            # Programul absent din lista returnată
+            # Păstrează motivul real al scanării dacă e disponibil, altfel „nu a fost găsit”
+            reason = scan_reason if scan_reason else f"programul {slot.prog_id} nu a fost găsit"
+            outcome = VodResolveResult(
+                entry_key=key, prog_id=slot.prog_id,
+                success=False, reason=reason,
+            )
+            self._resolve_results.put(outcome)
+            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({reason}).")
+            self.tab.refresh_row(key)
+            return
+
+        vod_entry = matches[0]
+        stream_url = str(vod_entry.get("stream_url", "")).strip()
+        referer = str(vod_entry.get("referer", "")).strip()
+        title = str(vod_entry.get("title", "")).strip()
+
+        # Validează URL-ul cu validatorul existent
+        if not is_http_url(stream_url):
+            reason = ("URL gol pentru programul solicitat"
+                      if not stream_url
+                      else "URL invalid pentru programul solicitat")
+            outcome = VodResolveResult(
+                entry_key=key, prog_id=slot.prog_id,
+                title=title, referer=referer,
+                success=False, reason=reason,
+            )
+            self._resolve_results.put(outcome)
+            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({reason}).")
+            self.tab.refresh_row(key)
+            return
 
         outcome = VodResolveResult(
             entry_key=key, prog_id=slot.prog_id,
             title=title, stream_url=stream_url, referer=referer,
-            success=success, reason=reason if not success else "",
+            success=True,
         )
         self._resolve_results.put(outcome)
-        self.app.log_line(
-            Kind.INFO if success else Kind.WARNING,
-            f"{name}: rezoluție individuală {slot.prog_id} -> "
-            f"{'reușită' if success else f'eșuată ({outcome.reason})'}.",
-        )
+        self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} -> reușită.")
         self.tab.refresh_row(key)
+
+    def get_resolve_results(self, limit: int = 0) -> list:
+        """Preluă rezultatele rezoluțiilor individuale din coada internă.
+
+        `limit=0` = toate rezultatele disponibile; `limit>0` = maximum `limit` rezultate.
+        Rezultatele preluate sunt eliminate din coadă (consum unic).
+        """
+        results = []
+        while True:
+            try:
+                r = self._resolve_results.get_nowait()
+            except queue.Empty:
+                break
+            results.append(r)
+            if limit > 0 and len(results) >= limit:
+                break
+        return results
 
     def _scan_finished(self, key: str, slot: ScanSlot) -> None:
         entry = self.store.get(key)
