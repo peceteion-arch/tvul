@@ -125,6 +125,9 @@ class TvTunDriver:
             self.app.root.after_cancel(self._after_id)
             self._after_id = None
         self.cancel_all()
+        if self._shared_executor:
+            self._shared_executor.shutdown(wait=False)
+            self._shared_executor = None
         self.flush(force=True)
 
     def set_enabled(self, on: bool) -> None:

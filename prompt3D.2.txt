@@ -1,0 +1,132 @@
+# FAZA 3D.2 — EXECUTOR LIFECYCLE + CONCURENȚĂ
+
+Pornește de la commitul:
+
+`86b43f6036814f13fda9c8cf6a88c920924e702c`
+
+Auditul independent confirmă că fluxul 3D.1 este corect în mare parte, dar există două probleme care trebuie rezolvate înainte de etapa de salvare a URL-ului.
+
+## 1. LIFECYCLE `_shared_executor`
+
+`TvTunDriver` creează un `ThreadPoolExecutor` pentru verificările VOD nou rezolvate, dar lifecycle-ul executorului trebuie închis corect.
+
+Analizează:
+- `__init__`
+- `start`
+- `stop`
+- `cancel_all`
+- eventualele alte căi de închidere/resetare ale driverului.
+
+Asigură-te că executorul nu rămâne activ după oprirea driverului.
+
+Cerințe:
+- nu lăsa thread-uri ale executorului după `stop()`;
+- nu permite submit după shutdown;
+- dacă este nevoie de recreare, aceasta trebuie făcută controlat;
+- nu bloca UI inutil;
+- nu modifica `Monitor`, `recheck.py` sau `tvtun_store.py`.
+
+Adaugă teste pentru lifecycle:
+- executor creat → `stop()` → executor închis;
+- nu se mai pot programa verificări după shutdown;
+- restart/start ulterior nu produce stare coruptă sau executor închis reutilizat.
+
+## 2. CONCURENȚĂ — NU CONFUNDA LIMITA LOCALĂ CU LIMITA GLOBALĂ
+
+Implementarea actuală are:
+- executorul pentru verificări VOD nou rezolvate;
+- executor(e) existente pentru verificările periodice.
+
+Nu declara că limita `recheck_workers` este globală dacă arhitectura actuală nu o garantează.
+
+Analizează concret toate locurile din `TvTunDriver` unde se execută `check_stream()`.
+
+Trebuie să existe o decizie clară:
+
+### Varianta preferată
+Un mecanism comun controlat de `TvTunDriver`, astfel încât toate verificările HTTP ale driverului:
+- LIVE;
+- VOD periodic;
+- VOD nou rezolvat
+
+să respecte aceeași limită `recheck_workers`.
+
+Dacă pentru aceasta este necesară o modificare internă a driverului, fă-o fără modificări în `Monitor` sau `recheck.py`.
+
+NU rescrie logica de retry/backoff.
+
+NU modifica algoritmul `check_stream()`.
+
+## 3. IDENTIFICATORI
+
+Păstrează separarea logică dintre:
+- verificările periodice;
+- verificarea URL-ului nou rezolvat.
+
+Nu permite ca finalizarea unei verificări să elimine din `checking` identificatorul unei alte verificări.
+
+Folosește identificatori expliciți și unici.
+
+## 4. TEST DE CONCURENȚĂ REAL
+
+Nu este suficient un test cu două apeluri către `_spawn_vod_check_from_resolve()`.
+
+Adaugă un test care demonstrează efectiv că:
+- `recheck_workers = 1`;
+- o verificare periodică este deja activă;
+- o verificare provenită dintr-o rezoluție nouă este lansată;
+- a doua nu intră simultan în `check_stream()`;
+- `max_active == 1`.
+
+Folosește `threading.Event`, `Barrier` sau un mecanism determinist. Nu folosi `sleep()` ca sincronizare principală.
+
+Adaugă și testul pentru `recheck_workers = 2`, unde sunt permise maximum două verificări simultane.
+
+## 5. REGULĂ IMPORTANTĂ
+
+Nu implementa încă:
+- salvarea URL-ului nou;
+- `apply_item_check()`;
+- `apply_scan()`;
+- repararea automată;
+- retry Chrome;
+- UI nou.
+
+FAZA 3D rămâne exclusiv:
+
+`Chrome resolve → HTTP verify → rezultat`
+
+URL-ul vechi trebuie să rămână neschimbat.
+
+## 6. REGRESII
+
+Păstrează toate testele existente din:
+- `test_tvtun_http_integration.py`
+- `test_tvtun_vod_timeout.py`
+- `test_tvtun_vod_check.py`
+
+Nu șterge teste doar pentru a simplifica implementarea.
+
+## 7. VALIDARE
+
+Rulează:
+
+`pytest -q tests/test_tvtun_http_integration.py`
+
+`pytest -q tests/test_tvtun_vod_timeout.py`
+
+`pytest -q tests/test_tvtun_vod_check.py`
+
+`pytest -q`
+
+Raportează:
+- fișierele modificate;
+- arhitectura finală;
+- cum este garantată limita de concurență;
+- cum este închis executorul;
+- testele exacte și rezultatele;
+- diff-ul final.
+
+Oprește-te aici.
+
+NU începe încă etapa de salvare a URL-ului.

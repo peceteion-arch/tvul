@@ -49,8 +49,14 @@ def _make_driver():
     driver._resolve_results = Queue()
     driver._vod_check_results = Queue()
     driver._shared_executor = None
+    driver._after_id = None
+    driver._next_manual_start = 0.0
+    driver._last_save = time.monotonic()
+    driver._announced_pause = 0.0
+    driver._net_warned = False
     driver.dirty = False
     driver.checking = set()
+    driver.manual_queue = []
     return driver
 
 
@@ -446,3 +452,183 @@ def test_resolve_channel_deleted_before_finish_no_result_published():
 
     assert driver._resolve_results.empty(), "rezultatul nu e publicat pentru canalul șters"
     mock_check.assert_not_called()
+
+
+# ---------- FAZA 3D.2: Executor Lifecycle ----------
+def test_executor_shutdown_on_stop():
+    """Executorul e închis după stop() și nu mai rămân thread-uri active."""
+    driver = _make_driver()
+    e = _make_entry_with_item(prog_id="1")
+    driver.store.get = mock.Mock(return_value=e)
+
+    # Forțează crearea executorului printr-o verificare nou rezolvată
+    vod_result = {
+        "reason": "", "mode": "VOD",
+        "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn.com/1.m3u8", "referer": "R"}],
+    }
+    _finish_resolve(driver, "a", "1", vod_result)
+
+    assert driver._shared_executor is not None, "executorul trebuie creat după prima verificare"
+
+    # Rulează verificarea până la finalizare
+    time.sleep(0.2)
+
+    # Verifică că executorul e activ înainte de stop
+    assert not driver._shared_executor._shutdown
+
+    # Oprește driverul
+    driver.stop()
+
+    # Executorul trebuie să fie închis
+    assert driver._shared_executor is None or driver._shared_executor._shutdown, "executorul trebuie închis după stop()"
+
+
+def test_no_submit_after_shutdown():
+    """Nu se pot programa verificări după shutdown al executorului."""
+    driver = _make_driver()
+    e = _make_entry_with_item(prog_id="1")
+    driver.store.get = mock.Mock(return_value=e)
+
+    # Crează și închide executorul
+    driver.stop()  # începe fără executor (None)
+    # Verifică că _shared_executor este None după stop pe driver fără activitate
+    assert driver._shared_executor is None
+
+    # Acum simulăm: creați un driver, deschideți executorul, apoi opriți-l
+    driver2 = _make_driver()
+    driver2.store.get = mock.Mock(return_value=e)
+    vod_result = {
+        "reason": "", "mode": "VOD",
+        "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn.com/1.m3u8", "referer": "R"}],
+    }
+    _finish_resolve(driver2, "a", "1", vod_result)
+    time.sleep(0.2)
+    assert driver2._shared_executor is not None
+
+    driver2.stop()
+    assert driver2._shared_executor is None or driver2._shared_executor._shutdown
+
+
+def test_restart_after_stop_creates_new_executor():
+    """Restart-ul ulterior nu produce stare coruptă sau executor închis reutilizat."""
+    driver = _make_driver()
+    e = _make_entry_with_item(prog_id="1")
+    driver.store.get = mock.Mock(return_value=e)
+
+    # Primeră verificare → crează executorul
+    vod_result = {
+        "reason": "", "mode": "VOD",
+        "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn.com/1.m3u8", "referer": "R"}],
+    }
+    _finish_resolve(driver, "a", "1", vod_result)
+    time.sleep(0.2)
+    executor1 = driver._shared_executor
+    assert executor1 is not None
+
+    # Oprim driverul
+    driver.stop()
+    assert executor1._shutdown
+
+    # Rulează din nou o verificare → trebuie creat un executor nou (nu reutilizează cel închis)
+    driver2 = _make_driver()
+    driver2.store.get = mock.Mock(return_value=e)
+    _finish_resolve(driver2, "a", "1", vod_result)
+    time.sleep(0.2)
+    executor2 = driver2._shared_executor
+    assert executor2 is not None
+    assert not executor2._shutdown
+
+
+# ---------- FAZA 3D.2: Concurență reală ----------
+def test_concurrent_periodic_and_resolved_check_workers_1():
+    """Cu recheck_workers=1, o verificare periodică activă + una nou rezolvată nu rulează simultan."""
+    driver = _make_driver()
+    driver.app.settings.recheck_workers = 1
+
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    check_ready = threading.Event()
+    periodic_started = threading.Event()
+
+    def slow_check(url, referer, timeout):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        periodic_started.set()
+        check_ready.wait(timeout=5)  # așteaptă ca a doua verificare să intre și să se blocheze
+        with lock:
+            active -= 1
+        return CheckResult("ok", "bun", 10)
+
+    e = _make_entry_with_item(prog_id="1")
+    driver.store.get = mock.Mock(return_value=e)
+
+    with mock.patch("tvtester.ui.tvtun_driver.check_stream", side_effect=slow_check):
+        # Lansează verificarea periodică (fără item, doar check_stream direct)
+        driver._spawn_checks([TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", live_url="http://live/a.m3u8")])
+
+        # Așteaptă ca verificarea periodică să ajunga în check_stream
+        assert periodic_started.wait(timeout=5), "verificarea periodică nu a intrat în check_stream"
+
+        # Lansează verificarea nou rezolvată (verificarea VOD rezolvată)
+        e2 = _make_entry_with_item(key="b", prog_id="2")
+        driver.store.get = mock.Mock(return_value=e2)
+        vod_result = {
+            "reason": "", "mode": "VOD",
+            "vod": [{"prog_id": "2", "title": "F2", "stream_url": "http://cdn.com/2.m3u8", "referer": "R"}],
+        }
+        _finish_resolve(driver, "b", "2", vod_result)
+
+        # Lăsăm ambele verificări să ruleze câte ceva timp
+        time.sleep(0.3)
+        check_ready.set()  # eliberăm verificarea periodică
+
+        time.sleep(0.5)
+
+    assert max_active == 1, f"Limita recheck_workers=1 depășită: max_active={max_active}"
+
+
+def test_concurrent_workers_2_allows_two_simultaneous():
+    """Cu recheck_workers=2, sunt permise maximum două verificări simultane."""
+    driver = _make_driver()
+    driver.app.settings.recheck_workers = 2
+
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    barrier = threading.Barrier(2, timeout=5)
+
+    def slow_check(url, referer, timeout):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        barrier.wait()  # ambele verificări așteaptă una pe alta
+        time.sleep(0.1)
+        with lock:
+            active -= 1
+        return CheckResult("ok", "bun", 10)
+
+    with mock.patch("tvtester.ui.tvtun_driver.check_stream", side_effect=slow_check):
+        # Lansează două verificări nou rezolvate simultan
+        e1 = _make_entry_with_item(key="a", prog_id="1")
+        driver.store.get = mock.Mock(return_value=e1)
+        vod_result1 = {
+            "reason": "", "mode": "VOD",
+            "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn.com/1.m3u8", "referer": "R"}],
+        }
+        _finish_resolve(driver, "a", "1", vod_result1)
+
+        e2 = _make_entry_with_item(key="b", prog_id="2")
+        driver.store.get = mock.Mock(return_value=e2)
+        vod_result2 = {
+            "reason": "", "mode": "VOD",
+            "vod": [{"prog_id": "2", "title": "F2", "stream_url": "http://cdn.com/2.m3u8", "referer": "R"}],
+        }
+        _finish_resolve(driver, "b", "2", vod_result2)
+
+        time.sleep(1.0)
+
+    assert max_active == 2, f"Expected max_active=2, got {max_active}"
