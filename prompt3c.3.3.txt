@@ -1,0 +1,99 @@
+# FAZA 3C.3.3 — VALIDAREA REALĂ A TIMEOUT-ULUI ȘI RELANSĂRII VOD
+
+Lucrează pe ultimul commit de pe `main`: `019b080c6fc6ad40605b4c2875ed3c707b504136`.
+
+Obiectiv: completează testele astfel încât să verifice comportamentul real, nu doar manipularea manuală a sloturilor sau a cozii interne.
+
+## 1. Test real pentru relansarea rezoluției
+
+Corectează `test_new_resolution_can_start_after_timeout`.
+
+Testul trebuie să:
+- pornească o rezoluție prin metoda reală `_resolve_single_vod(entry, prog_id)`;
+- simuleze un Future vechi care rulează și nu poate fi anulat;
+- declanșeze timeout-ul prin `_harvest()`;
+- confirme că slotul vechi a fost eliminat;
+- apeleze din nou `_resolve_single_vod(entry, prog_id)` pentru același canal;
+- confirme că noul Future este asociat noului slot;
+- finalizeze Future-ul nou și confirme că rezultatul nou este publicat corect;
+- finalizeze ulterior Future-ul vechi și confirme că acesta nu poate afecta slotul nou și nu publică alt rezultat.
+
+Nu crea manual `ScanSlot` pentru noua rezoluție. Folosește metoda reală `_resolve_single_vod()` și mock-uiește doar infrastructura browserului.
+
+## 2. Folosește consumatorul public al rezultatelor
+
+Pentru testele:
+- timeout;
+- anulare reușită;
+- canal șters;
+- Future finalizat ulterior;
+
+verifică rezultatele prin `driver.get_resolve_results()`, nu prin accesarea directă a `_resolve_results`.
+
+Cerințe:
+- timeout: exact un rezultat `success=False`;
+- anulare reușită: zero rezultate;
+- canal șters: zero rezultate;
+- Future finalizat tardiv: zero rezultate suplimentare după timeout.
+
+Verifică și că rezultatele sunt consumate o singură dată.
+
+## 3. Testează explicit toleranța de 30 de secunde
+
+Adaugă teste pentru `_harvest()`:
+
+A. Scanare normală:
+- Future încă în execuție;
+- timpul scurs depășește `slot.timeout`, dar nu depășește `slot.timeout + 30`;
+- `_harvest()` NU elimină slotul;
+- `_scan_finished()` nu este apelată.
+
+B. Scanare manuală:
+- aceeași verificare pentru `manual=True`, `individual=False`;
+- slotul rămâne activ în intervalul suplimentar de 30 de secunde.
+
+C. Rezoluție individuală:
+- Future încă în execuție;
+- timpul scurs depășește `slot.timeout`;
+- `_harvest()` elimină slotul și execută ramura de timeout individual.
+
+Folosește `time.monotonic()` controlat sau valori temporale determinate. Evită `sleep()` în teste.
+
+## 4. Izolarea operațiilor
+
+Păstrează verificările că:
+- rezoluția individuală nu modifică store-ul;
+- nu setează `dirty`;
+- nu apelează metode Monitor;
+- nu apelează `apply_scan()` sau `apply_check()`;
+- nu afectează scanările normale.
+
+## 5. Limite stricte
+
+Nu modifica:
+- `tvtester/ui/tvtun_driver.py`, decât dacă descoperi o eroare reală demonstrată de un test;
+- `tvtester/catalog/monitor.py`;
+- `tvtester/catalog/tvtun_store.py`;
+- `tvtester/sources/tvtun.py`;
+- setările;
+- arhitectura browserului.
+
+Nu implementa încă verificarea HTTP, salvarea URL-ului sau repararea automată.
+
+Nu modifica testele existente doar pentru a obține rezultate verzi fără să păstrezi acoperirea lor.
+
+## 6. Validare și raport
+
+Rulează:
+1. `pytest -q tests/test_tvtun_vod_timeout.py`
+2. `pytest -q tests/test_tvtun_vod_check.py`
+3. `pytest -q`
+
+Raportează:
+- fișierele modificate;
+- testele noi;
+- rezultatul exact al fiecărei comenzi;
+- eventualele teste eșuate;
+- confirmarea că diff-ul nu conține modificări în afara scopului.
+
+Oprește-te după această fază. Nu începe implementarea reparării automate.
