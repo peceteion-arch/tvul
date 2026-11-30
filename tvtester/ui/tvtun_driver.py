@@ -298,7 +298,10 @@ class TvTunDriver:
 
     def _harvest(self) -> None:
         for key, slot in list(self.slots.items()):
-            overdue = time.monotonic() - slot.started > slot.timeout
+            # Rezoluțiile individuale folosesc timeout-ul lor local exact;
+            # scanările normale/manuale păstrează toleranța de 30 secunde.
+            tolerance = 0 if slot.individual else 30
+            overdue = time.monotonic() - slot.started > slot.timeout + tolerance
             if not (slot.future.done() or overdue):
                 continue
 

@@ -1,0 +1,60 @@
+# FAZA 3C.3.2 — HARDENING FINAL TIMEOUT VOD
+
+Lucrează pe ultimul commit de pe `main`, după FAZA 3C.3.1.
+
+Am verificat implementarea și au rămas următoarele probleme:
+
+## 1. Restaurarea timeout-ului pentru scanările normale
+
+În `_harvest()` ai schimbat:
+
+`slot.timeout + 30`
+
+în:
+
+`slot.timeout`
+
+Această modificare afectează și scanările normale.
+
+Corectează astfel încât:
+- rezoluțiile individuale să folosească timeout-ul lor local;
+- scanările normale și manuale să păstreze exact comportamentul anterior, inclusiv toleranța de 30 secunde;
+- să nu existe alte schimbări de comportament pentru scanările normale.
+
+## 2. Testarea cozii reale
+
+În `tests/test_tvtun_vod_timeout.py`, înlocuiește mock-ul pentru `_resolve_results` cu `queue.Queue` reală.
+
+Verifică rezultatele prin `get_resolve_results()`.
+
+Testează:
+- timeout -> exact un rezultat `success=False`;
+- Future finalizat ulterior -> niciun rezultat suplimentar;
+- anulare reușită -> niciun rezultat;
+- canal șters -> niciun rezultat.
+
+## 3. Testarea relansării
+
+Adaugă un test care demonstrează că:
+- o rezoluție individuală expiră;
+- slotul este eliberat;
+- se poate porni imediat o nouă rezoluție pentru același canal;
+- noua rezoluție nu este afectată de Future-ul vechi.
+
+## 4. Izolarea față de Monitor și store
+
+Testează explicit că `_resolve_cancelled()` și `_resolve_timed_out()` nu:
+- modifică datele canalului;
+- setează `dirty`;
+- apelează `Monitor.abort_capture()` sau alte metode Monitor;
+- apelează `apply_scan()` ori `apply_check()`.
+
+## Limite
+
+Nu modifica arhitectura browserului, `monitor.py`, `tvtun_store.py`, `settings.py` sau `recheck.py`.
+
+Nu implementa încă verificarea HTTP, salvarea URL-ului sau repararea automată.
+
+Rulează testele specifice și `pytest -q`. Verifică diff-ul și raportează numărul exact de teste trecute/eșuate.
+
+Oprește-te după această fază.
