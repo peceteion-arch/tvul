@@ -1,0 +1,851 @@
+{
+  "version": 1,
+  "streams": {
+    "a1-hd": {
+      "url": "https://alpha1.yozefina.cfd/ah1/usergenx304Jtlrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "film-now": {
+      "url": "https://thor1.syndula1.cfd/df/usergendlg1ks0t2n.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "hbo": {
+      "url": "https://thor1.syndula1.cfd/h1/usergendx172s9rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "hbo-2": {
+      "url": "https://onyx1.mofta1.cfd/h2/usergendxn430rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "hbo-3": {
+      "url": "https://galandriel1.thobias001.cfd/h3/usergendx3kdg4rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "sh0wtime-1": {
+      "url": "https://thor1.syndula1.cfd/schi1/usergendxn430rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "sh0wtime-2": {
+      "url": "https://thor1.syndula1.cfd/schi2/usergendxj85trnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "filmbox": {
+      "url": "https://atlantida1.aquax1.cfd/fboz/usergendx7tc9brnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "filmbox-extra": {
+      "url": "https://onyx1.mofta1.cfd/fboye/usergendlg8sl1ks0tv7sr8n.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "filmbox-premium": {
+      "url": "https://onyx1.mofta1.cfd/fboyp/usergendl2kx0ta67js9c.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "ppv-1": {
+      "url": "https://pulse1.xn--x2rv05jjkg.shop/puki1/usergendx6kal0r2bsm.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "ppv-2": {
+      "url": "https://thor1.syndula001.cfd/schi1/usergendxn430rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "ppv-3": {
+      "url": "https://pulse1.xn--x2rv05jjkg.shop/puki3/usergendxp3sj2utk9g.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "digi-sport-1": {
+      "url": "https://kuruk1.xn--okq6e.shop/kuk1/usergendx419snx12kdgwqrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "digi-sport-2": {
+      "url": "https://kuruk1.xn--okq6e.shop/kuk2/usergendx0ul1ltsDx9lgcdwqrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "digi-sport-3": {
+      "url": "https://pulse1.xn--x2rv05jjkg.shop/kuk3/usergendxt1v8klq6rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "digi-sport-4": {
+      "url": "https://pulse1.xn--x2rv05jjkg.shop/kuk4/usergendlg1ks0t2n.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tvr-1": {
+      "url": "https://thor1.syndula1.cfd/tevere1/usergendxl4cjlrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tvr-2": {
+      "url": "https://thor1.syndula1.cfd/tevere2/usergendxl6d4vnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tvr-3": {
+      "url": "https://thor1.syndula1.cfd/tevere3/usergenx4klq9qrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tvr-international": {
+      "url": "https://thor1.syndula1.cfd/teverei/usergenx6vkj8aqrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "kanal-d": {
+      "url": "https://arwen1.panaka001.cfd/canald/usergenxq0jl72l0rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "prima-tv": {
+      "url": "https://saruman1.tharen001.cfd/prima/usergenrnd8qxl92r.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "national-tv": {
+      "url": "https://galandriel1.thobias001.cfd/national/usergendxl4s0rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "pro-cinema": {
+      "url": "https://saruman1.tharen001.cfd/porkynema/usergenrnd0ek16an4l.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "acasa": {
+      "url": "https://alpha1.cool-itv.com/acasa/usergenx3e7g4rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "acasa-gold": {
+      "url": "https://thor1.syndula1.cfd/gold/usergendxt638rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "antena-stars": {
+      "url": "https://saruman1.tharen001.cfd/antstar/usergenrxl7m94sq.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "national-24-plus": {
+      "url": "https://galandriel1.thobias001.cfd/n24/usergendxs2tp0f0wrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "antena-3-cnn": {
+      "url": "https://alpha1.cool-itv.com/an3/high/usergen801l41hcrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "romania-tv": {
+      "url": "https://cronos.mangora1.cfd/rtv/usergendx473dx9qrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "realitatea-plus": {
+      "url": "https://flash1.bogulus1.cfd/realy/usergenrx0j3qt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "b1-tv": {
+      "url": "https://saruman1.tharen001.cfd/b1/usergenrnd840zwl3m.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "euronews": {
+      "url": "https://thor1.syndula1.cfd/ernews/usergenx6vkj8aqrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "cnn": {
+      "url": "https://thor1.syndula1.cfd/cienen/usergenrx8ofzq1kr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "bbc-news": {
+      "url": "https://arwen1.panaka001.cfd/bibinews/usergenz2b0ekd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "cbs-reality": {
+      "url": "https://iron1.jarvisx1.cfd/cbrealy/usergenrxlj5c0q.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "pro-arena": {
+      "url": "https://arwen1.panaka001.cfd/Prx/usergenrnvdfki42man4l.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "prima-sport-1": {
+      "url": "https://iron1.xn--x2rw19a.space/puk1/usergenrx0cir27aq.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "prima-sport-2": {
+      "url": "https://iron1.xn--x2rw19a.space/puk2/usergenrnd0clv03fyt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "prima-sport-3": {
+      "url": "https://iron1.xn--x2rw19a.space/puk3/usergenrx4t0l8sybkr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "prima-sport-4": {
+      "url": "https://pulse1.xn--x2rv05jjkg.shop/puk4/usergendx42x9qrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "prima-sport-5": {
+      "url": "https://pulse1.xn--x2rv05jjkg.shop/puk5/usergen0grnd3y8.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "sport-extra": {
+      "url": "https://saruman1.tharen001.cfd/sextra/usergenq8eo0q.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "eurosport-1": {
+      "url": "https://kuk1.xn--p3t879bdya.online/er01/usergendx0slkgx7dqrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "eurosport-2": {
+      "url": "https://kuk1.xn--p3t879bdya.online/er02/usergenje3x9dqrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "diva": {
+      "url": "https://thor1.syndula1.cfd/diva/usergenm48Qhxrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "happy-channel": {
+      "url": "https://saruman1.tharen001.cfd/hap/usergenrnd2gd3ogS7bkd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "film-cafe": {
+      "url": "https://atlantida1.aquax1.cfd/cofyfilm/usergendxn8lzrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tv-1000": {
+      "url": "https://flash1.bogulus1.cfd/tivi10/usergenrxs4f7zc.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "epic-drama": {
+      "url": "https://atlantida1.aquax1.cfd/epi/usergendxt1v8klq6rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "amc": {
+      "url": "https://saruman1.tharen001.cfd/amece/usergenrx3oq1kr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "axn": {
+      "url": "https://cronos.mangora1.cfd/axy/usergend3h5jkc9rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "axn-spin": {
+      "url": "https://cronos.mangora1.cfd/spyn/usergencs85ja0j1rrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "axn-black": {
+      "url": "https://saruman1.tharen001.cfd/axyblack/usergenrxi6s93hs2.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "axn-white": {
+      "url": "https://onyx1.mofta1.cfd/axwhite/usergenx23rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "cinemax": {
+      "url": "https://cronos.mangora1.cfd/xmas1/usergendx27y41s0rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "cinemax-2": {
+      "url": "https://cronos.mangora1.cfd/xmas2/usergendxt1v8klq6rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "bollywood-tv": {
+      "url": "https://flash1.bogulus1.cfd/boly/usergenr9j8s2t.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "comedy-central": {
+      "url": "https://saruman1.tharen001.cfd/comedi/usergenrx7zo1kr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "warner-tv": {
+      "url": "https://atlantida1.aquax1.cfd/tnnt/usergendxq726jrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "minimax": {
+      "url": "https://atlantida1.aquax1.cfd/minimaxy/usergendxny9zrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "cartoon-network": {
+      "url": "https://saruman1.tharen001.cfd/cartun/usergenrx2xfzol0q.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "disney-channel": {
+      "url": "https://galandriel1.thobias001.cfd/dysnee/usergendx0k2rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "teennick": {
+      "url": "https://flash1.bogulus.cfd/tinnik/usergenrx8fg02rt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "nickelodeon": {
+      "url": "https://onyx1.mofta1.cfd/nike/usergenm24qrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "disney-junior": {
+      "url": "https://atlantida1.aquax1.cfd/disjr/usergendxvoq4rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "cartoonito": {
+      "url": "https://flash1.bogulus1.cfd/bomer/usergenrx2c86jey.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "nicktoons": {
+      "url": "https://atlantida1.aquax1.cfd/niktuun/usergendxt7r9CxGrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "nick-jr": {
+      "url": "https://galandriel1.thobias001.cfd/nicjr/usergendxl2c8nd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "jimjam": {
+      "url": "https://saruman1.tharen001.cfd/jimy/usergenq3n0lz7kr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "duck-tv": {
+      "url": "https://arwen1.panaka001.cfd/duk/usergenz9ak7fxt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "discovery-channel": {
+      "url": "https://saruman1.tharen001.cfd/disco/usergenrxljmx9su.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "nat-geo-people": {
+      "url": "https://onyx1.mofta1.cfd/crymeinv2/usergen9o4n2srnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "national-geographic": {
+      "url": "https://onyx1.mofta1.cfd/ngeo/usergenrnd84oeigt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "id-investigation": {
+      "url": "https://onyx1.mofta1.cfd/cryme/usergendxn0487rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "crime-investigation": {
+      "url": "https://onyx1.mofta1.cfd/crymeinv2/usergen9o4n2srnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tlc": {
+      "url": "https://atlantida1.aquax1.cfd/telece/usergendc8sxt317rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "nat-geo-wild": {
+      "url": "https://flash1.bogulus1.cfd/wild/usergenr9qsi5gt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "bbc-earth": {
+      "url": "https://saruman1.tharen001.cfd/ert/usergenrx8ofzq1kr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "viasat-history": {
+      "url": "https://arwen1.panaka001.cfd/vhis/usergenrnd4v6g8eigt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "viasat-nature": {
+      "url": "https://arwen1.panaka001.cfd/vnature/usergenrnd2g9eqk.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "viasat-explore": {
+      "url": "https://arwen1.panaka001.cfd/vexplr/usergenrnd7ke5lgt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "travel-mix": {
+      "url": "https://cronos.mangora1.cfd/travil/usergenjc20r4rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "tv-paprika": {
+      "url": "https://galandriel1.thobias001.cfd/papi/usergendxs3jk0s9nd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "hgtv": {
+      "url": "https://thor1.syndula1.cfd/hgtivi/usergenx3kly4rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "taraf-tv": {
+      "url": "https://flash1.bogulus1.cfd/tarafy/usergenrxgi1cla6qt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "favorit-tv": {
+      "url": "https://arwen1.panaka001.cfd/favorit/usergenrn9jn4gba.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "etno-tv": {
+      "url": "https://arwen1.panaka001.cfd/etno/usergenrnd7ke5lgt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "hit-music": {
+      "url": "https://cronos.mangora1.cfd/hitivi/usergendhh62jfcs5rnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "utv": {
+      "url": "https://cronos.mangora1.cfd/utivi/usergenck9astrnd.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "kiss-tv": {
+      "url": "https://arwen1.panaka001.cfd/kys/usergenrndgs6h1vys2n4l.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "music-channel": {
+      "url": "https://arwen1.panaka001.cfd/mch/usergenz7h0qdt.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    },
+    "zu-tv": {
+      "url": "https://saruman1.tharen001.cfd/zzz/usergenrx8c0k3lkr.m3u8",
+      "referer": "https://canale-tv.net/",
+      "status": "unknown",
+      "detail": "",
+      "found_at": "2026-11-25T19:45:59+00:00",
+      "last_check": "",
+      "last_ok": ""
+    }
+  }
+}

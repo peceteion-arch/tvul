@@ -1,0 +1,450 @@
+"""Pilotul scanărilor TvTun: scanări programate (cu pauza orară) + scanări manuale.
+
+La fiecare ~3 secunde (în thread-ul UI):
+  1. strânge scanările terminate (rezultat -> salvare în tvtun.json);
+  2. pornește, la nevoie, o scanare MANUALĂ din coadă (ignoră pauza orară și comutatorul automat);
+  3. dacă scanarea automată e pornită și nu e pauză orară: verificări HTTP pentru canalele LIVE
+     datorate și O singură scanare programată, cât permite planificatorul.
+
+Reutilizează `Monitor` (reîncercări, pauze, anti-bot), cu buget SEPARAT de canale-tv:
+fiecare site are propriul ritm și propriul disjunctor. Mereu un singur tab odată.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import queue
+import random
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
+
+from ..catalog.entries import ST_DEAD, ST_OK
+from ..catalog.monitor import Monitor, format_wait, policy_from_settings, seconds_until
+from ..catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry
+from ..models import Kind
+from ..recheck import CheckResult, check_stream
+from .monitor_driver import CaptureSlot
+
+if TYPE_CHECKING:
+    from .tabs.tvtun import TvTunTab
+
+TICK_MS = 3000
+SAVE_EVERY_S = 20.0
+MAX_CHECKS_PER_TICK = 25
+MANUAL_STAGGER_S = (4.0, 10.0)   # pauză aleatorie între scanările manuale (anti-bot)
+BASE_TIMEOUT_S = 60.0
+PER_RESOLVE_S = 12.0
+MAX_TIMEOUT_S = 300.0
+
+
+class ScanSlot(CaptureSlot):
+    """O scanare în curs (un tab deschis)."""
+
+    def __init__(self, future, started: float, manual: bool, timeout: float) -> None:
+        super().__init__(future, started)
+        self.manual = manual
+        self.timeout = timeout
+
+
+class TvTunDriver:
+    def __init__(self, tab: "TvTunTab") -> None:
+        self.tab = tab
+        self.app = tab.app
+        self.store = tab.app.tvtun
+        self.monitor = Monitor(
+            lambda: policy_from_settings(self.app.settings, interval_min=self.app.settings.tvtun_interval_min),
+            quiet_fn=self.app.quiet_hours,
+        )
+        self.slots: dict[str, ScanSlot] = {}
+        self.checking: set[str] = set()
+        self.manual_queue: list[tuple[str, tuple[str, ...]]] = []
+        self.dirty = False
+        self._results: "queue.Queue[tuple[str, CheckResult]]" = queue.Queue()
+        self._next_manual_start = 0.0
+        self._after_id = None
+        self._last_save = time.monotonic()
+        self._announced_pause = 0.0
+        self._net_warned = False
+
+    # --------------------------------------------------------
+    # pornire / oprire
+    # --------------------------------------------------------
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.app.settings.tvtun_monitor_enabled)
+
+    def start(self) -> None:
+        """Bucla rulează mereu (scanările manuale au nevoie de ea); partea programată depinde de `enabled`."""
+        if self._after_id is None:
+            self._after_id = self.app.root.after(1500, self._tick)
+
+    def stop(self) -> None:
+        if self._after_id is not None:
+            self.app.root.after_cancel(self._after_id)
+            self._after_id = None
+        self.cancel_all()
+        self.flush(force=True)
+
+    def set_enabled(self, on: bool) -> None:
+        self.app.settings.tvtun_monitor_enabled = on
+        self.app.save_settings()
+        if on:
+            self.app.log_line(
+                Kind.INFO,
+                f"Scanare automată TvTun pornită: la {self.app.settings.tvtun_interval_min} min "
+                "(per canal se poate schimba din «Opțiuni…»).",
+            )
+        else:
+            self.cancel_scheduled()
+            self.app.log_line(Kind.INFO, "Scanare automată TvTun oprită (cele manuale rămân posibile).")
+        self.tab.refresh_all_rows()
+
+    def cancel_scheduled(self) -> None:
+        for key, slot in list(self.slots.items()):
+            if not slot.manual:
+                slot.future.cancel()
+                self.monitor.abort_capture(key, self.store.get(key))
+                del self.slots[key]
+                self.dirty = True
+
+    def forget(self, key: str) -> None:
+        """Canalul a fost șters: scoate-l din coadă și oprește scanarea lui (tabul se închide)."""
+        self.manual_queue = [(k, ids) for k, ids in self.manual_queue if k != key]
+        slot = self.slots.pop(key, None)
+        if slot is not None:
+            slot.future.cancel()
+        self.monitor.abort_capture(key)
+        self.checking.discard(key)
+
+    def cancel_all(self) -> None:
+        """Oprește tot ce rulează (tab-urile se închid) și golește coada manuală."""
+        self.manual_queue.clear()
+        for key, slot in list(self.slots.items()):
+            slot.future.cancel()
+            if not slot.manual:
+                self.monitor.abort_capture(key, self.store.get(key))
+            self.dirty = True
+        self.slots.clear()
+
+    # --------------------------------------------------------
+    # scanări manuale
+    # --------------------------------------------------------
+
+    def scan_now(self, keys: list[str], resolve_ids: tuple[str, ...] = ()) -> int:
+        """Pune canalele în coada manuală (câte unul odată). Întoarce câte s-au adăugat."""
+        queued = {key for key, _ids in self.manual_queue}
+        added = 0
+        for key in keys:
+            if self.store.get(key) is not None and key not in queued and key not in self.slots:
+                self.manual_queue.append((key, tuple(resolve_ids)))
+                queued.add(key)
+                added += 1
+        if added:
+            self.tab.refresh_all_rows()
+        return added
+
+    # --------------------------------------------------------
+    # bucla
+    # --------------------------------------------------------
+
+    def _tick(self) -> None:
+        self._after_id = None
+        try:
+            self._harvest()
+            self._drain_checks()
+            self._start_manual()
+            if self.enabled:
+                self._schedule_checks()
+                self._schedule_scans()
+            self.flush()
+            self.tab.refresh_all_rows()
+        except Exception as exc:  # noqa: BLE001 - o eroare într-un tick nu are voie să oprească bucla
+            self.app.log_line(Kind.ERROR, f"TvTun: {exc}")
+        finally:
+            if self._after_id is None:
+                self._after_id = self.app.root.after(TICK_MS, self._tick)
+
+    def flush(self, force: bool = False) -> None:
+        if self.dirty and (force or time.monotonic() - self._last_save >= SAVE_EVERY_S):
+            self._persist()
+
+    def _persist(self) -> None:
+        try:
+            self.store.save()
+        except OSError as exc:
+            self.app.log_line(Kind.ERROR, f"Nu pot salva canalele TvTun: {exc}")
+        self.dirty = False
+        self._last_save = time.monotonic()
+
+    # ---------- pornirea unei scanări ----------
+
+    def _launch(self, entry: TvTunEntry, manual: bool, resolve_ids: tuple[str, ...] = ()) -> bool:
+        wanted = len(set(resolve_ids)) + entry.resolve_first
+        timeout = min(MAX_TIMEOUT_S, BASE_TIMEOUT_S + PER_RESOLVE_S * wanted)
+        future = self.app.safe(
+            self.app.browser.scan_tvtun_tab, entry.url, timeout, tuple(resolve_ids), entry.resolve_first
+        )
+        if future is None:
+            return False
+
+        if not manual:
+            self.monitor.mark_capture_started(entry.key, entry)
+        self.slots[entry.key] = ScanSlot(future, time.monotonic(), manual, timeout)
+        self.dirty = True
+        label = "scanare manuală" if manual else f"scanare {entry.attempts}/{self.monitor.policy.max_attempts}"
+        self.app.log_line(Kind.INFO, f"{entry.display_name}: {label}...")
+        self.tab.refresh_row(entry.key)
+        return True
+
+    def _start_manual(self) -> None:
+        if (
+            self.slots
+            or not self.manual_queue
+            or self.app.browser_state != "ready"
+            or time.monotonic() < self._next_manual_start
+        ):
+            return
+        key, ids = self.manual_queue.pop(0)
+        entry = self.store.get(key)
+        if entry is None:
+            return
+        if self._launch(entry, manual=True, resolve_ids=ids):
+            self._next_manual_start = time.monotonic() + random.uniform(*MANUAL_STAGGER_S)
+        else:
+            self.manual_queue.clear()   # Chrome nu rulează: nu lăsăm coada să se acumuleze
+
+    def _schedule_scans(self) -> None:
+        if self.slots or self.app.browser_state != "ready":
+            return
+
+        remaining = self.monitor.pause_remaining()
+        if remaining > 0:
+            if self._announced_pause != self.monitor.paused_until:
+                self._announced_pause = self.monitor.paused_until
+                self.app.log_line(
+                    Kind.WARNING,
+                    f"Scanări TvTun suspendate {format_wait(remaining)}: {self.monitor.pause_reason}.",
+                )
+            return
+
+        key = self.monitor.pick_refresh(self.store.entries, self.store, max_inflight=1)
+        entry = self.store.get(key) if key else None
+        if entry is not None:
+            self._launch(entry, manual=False)
+
+    # ---------- scanări terminate ----------
+
+    def _harvest(self) -> None:
+        for key, slot in list(self.slots.items()):
+            overdue = time.monotonic() - slot.started > slot.timeout + 30
+            if not (slot.future.done() or overdue):
+                continue
+            if not slot.future.done():
+                slot.future.cancel()
+            del self.slots[key]
+            self._scan_finished(key, slot)
+
+    def _scan_finished(self, key: str, slot: ScanSlot) -> None:
+        entry = self.store.get(key)
+        if entry is None:
+            self.monitor.abort_capture(key)
+            return
+        if slot.future.cancelled():
+            if not slot.manual:
+                self.monitor.abort_capture(key, entry)
+            return
+
+        try:
+            result = slot.future.result(timeout=0)
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+            result = {"reason": str(exc) or "eroare engine", "mode": "", "vod": []}
+
+        self.dirty = True
+        reason = result.get("reason") or ""
+        mode = result.get("mode") or ""
+        has_listing = mode == MODE_VOD and bool(result.get("vod"))
+        has_live = mode == MODE_LIVE and bool(result.get("live_url"))
+        ok = has_listing or has_live
+        name = entry.display_name
+
+        entry.apply_scan(result)
+
+        if ok:
+            if not slot.manual:
+                self.monitor.on_capture_result(key, entry, entry, captured=True)
+            if has_listing:
+                resolved = sum(1 for item in entry.items if item.stream_url)
+                entry.apply_check(ST_OK, f"{len(entry.items)} programe")
+                self.monitor.on_check(entry, entry, ST_OK)   # reprogramează următoarea scanare
+                self.app.log_line(
+                    Kind.INFO,
+                    f"{name}: VOD, {len(entry.items)} programe ({resolved} cu stream)"
+                    + (f" — parțial: {reason}" if reason else "."),
+                )
+            else:
+                self.app.log_line(
+                    Kind.INFO,
+                    f"{name}: LIVE"
+                    + (f", acum: {entry.now_title}" if entry.now_title else "")
+                    + "; verific streamul.",
+                )
+                self._spawn_check(entry)
+            self.tab.refresh_row(key)
+            return
+
+        # --- eșec ---
+        entry.apply_check(ST_DEAD, reason or "nimic prins")
+        if slot.manual:
+            self.app.log_line(Kind.WARNING, f"{name}: scanarea a eșuat ({reason or 'nimic prins'}).")
+            if reason.lower().startswith("anti-bot"):
+                self.monitor.note_antibot()
+                self.app.log_line(
+                    Kind.WARNING,
+                    "Protecție anti-bot detectată pe TvTun: scanările automate se opresc ~30 min.",
+                )
+        else:
+            limit = self.monitor.policy.max_attempts
+            decision = self.monitor.on_capture_result(key, entry, entry, captured=False, reason=reason)
+            if decision == "retry":
+                wait = seconds_until(entry.refresh_due, self.monitor.clock())
+                self.app.log_line(
+                    Kind.WARNING,
+                    f"{name}: scanarea {entry.attempts}/{limit} a eșuat ({reason}); reîncerc peste ~{format_wait(wait)}.",
+                )
+            else:
+                wait = seconds_until(entry.next_check, self.monitor.clock())
+                self.app.log_line(
+                    Kind.WARNING,
+                    f"{name}: scanarea {limit}/{limit} a eșuat ({reason}). Renunț pentru moment; "
+                    f"reiau peste {format_wait(wait)}.",
+                )
+        self.tab.refresh_row(key)
+
+    # ---------- verificări HTTP (canale LIVE) ----------
+
+    def _schedule_checks(self) -> None:
+        busy = self.checking | {key for key, _ids in self.manual_queue} | set(self.slots)
+        due = self.monitor.due_checks(self.store.entries, self.store, exclude=busy, limit=MAX_CHECKS_PER_TICK)
+
+        live: list[TvTunEntry] = []
+        for key in due:
+            entry = self.store.get(key)
+            if entry is None:
+                continue
+            if entry.mode == MODE_LIVE and entry.live_url:
+                live.append(entry)
+            else:
+                # VOD / nescanat: «verificarea» e chiar scanarea. O tratăm ca pe o avarie, ca să
+                # primească aceleași reîncercări (3 la 1-2 min), pauze și protecții anti-bot.
+                self.monitor.on_check(entry, entry, ST_DEAD)
+                self.dirty = True
+        self._spawn_checks(live)
+
+    def _spawn_check(self, entry: TvTunEntry) -> None:
+        self._spawn_checks([entry])
+
+    def _spawn_checks(self, entries: list[TvTunEntry]) -> None:
+        items = [(e.key, e.live_url, e.live_referer) for e in entries
+                 if e.live_url and e.key not in self.checking]
+        if not items:
+            return
+        self.checking.update(key for key, _u, _r in items)
+        timeout = self.app.settings.recheck_timeout_s
+        workers = self.app.settings.recheck_workers
+        results = self._results
+
+        def one(item: tuple[str, str, str]) -> tuple[str, CheckResult]:
+            key, url, referer = item
+            return key, check_stream(url, referer, timeout)
+
+        def run() -> None:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for outcome in pool.map(one, items):
+                    results.put(outcome)
+
+        threading.Thread(target=run, name="tvtun-check", daemon=True).start()
+
+    def _drain_checks(self) -> None:
+        while True:
+            try:
+                key, result = self._results.get_nowait()
+            except queue.Empty:
+                return
+            self._check_finished(key, result)
+
+    def _check_finished(self, key: str, result: CheckResult) -> None:
+        self.checking.discard(key)
+        entry = self.store.get(key)
+        if entry is None:
+            return
+        entry.apply_check(result.status, result.detail)
+        self.dirty = True
+        if not self.enabled:
+            self.tab.refresh_row(key)
+            return
+
+        was_down = entry.attempts > 0 or entry.giveups > 0
+        decision = self.monitor.on_check(entry, entry, result.status)
+        name = entry.display_name
+        limit = self.monitor.policy.max_attempts
+
+        if decision == "outage":
+            self.app.log_line(
+                Kind.WARNING,
+                f"{name}: streamul LIVE nu mai merge ({result.detail or result.status}). "
+                f"Scanez din nou (max {limit}, la câte 1-2 min distanță).",
+            )
+        elif decision == "retry":
+            wait = seconds_until(entry.refresh_due, self.monitor.clock())
+            self.app.log_line(
+                Kind.WARNING,
+                f"{name}: încă nefuncțional după scanare; reîncerc peste ~{format_wait(wait)} "
+                f"({entry.attempts}/{limit} încercate).",
+            )
+        elif decision == "giveup":
+            wait = seconds_until(entry.next_check, self.monitor.clock())
+            self.app.log_line(
+                Kind.WARNING, f"{name}: renunț pentru moment; reverific peste {format_wait(wait)}."
+            )
+        elif decision == "ok":
+            self._net_warned = False
+            if was_down:
+                self.app.log_line(Kind.INFO, f"{name}: din nou funcțional.")
+        elif decision == "network" and not self._net_warned:
+            self._net_warned = True
+            self.app.log_line(
+                Kind.WARNING,
+                f"Eroare de rețea la verificarea «{name}» (internetul tău?). Nu pornesc scanări "
+                "pentru erori de rețea; reverific în 1-2 min.",
+            )
+        self.tab.refresh_row(key)
+
+    # --------------------------------------------------------
+    # text pentru interfață
+    # --------------------------------------------------------
+
+    def row_status(self, entry: TvTunEntry) -> str:
+        if entry.key in self.slots:
+            return "scanez acum…" if self.slots[entry.key].manual else f"scanare {entry.attempts}/{self.monitor.policy.max_attempts}…"
+        if any(key == entry.key for key, _ids in self.manual_queue):
+            return "în coadă"
+        if not self.enabled:
+            return ""
+        return self.monitor.status_text(entry, entry)
+
+    def summary(self) -> str:
+        parts = ["Scanare automată activă" if self.enabled else "Scanare automată oprită"]
+        if self.slots:
+            parts.append("1 tab deschis")
+        if self.manual_queue:
+            parts.append(f"{len(self.manual_queue)} în coadă")
+        quiet_left, quiet_end = self.monitor.quiet_info()
+        if quiet_left > 0:
+            parts.append(f"pauză orară până la {quiet_end}")
+        pause = self.monitor.pause_remaining()
+        if pause > 0:
+            parts.append(f"scanări suspendate {format_wait(pause)} ({self.monitor.pause_reason})")
+        return "  ·  ".join(parts)

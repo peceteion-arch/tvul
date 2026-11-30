@@ -1,0 +1,2 @@
+playwright>=1.40
+ttkbootstrap>=1.10   # opțional: teme moderne (fără el aplicația merge, cu aspect standard)

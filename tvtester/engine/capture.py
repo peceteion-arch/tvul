@@ -1,0 +1,121 @@
+"""Piese comune pentru capturile în TAB PROPRIU (canale-tv, TvTun): fără stare partajată.
+
+Fiecare captură își are tabul și obiectul `Capture`; nimic nu se amestecă între capturi paralele
+și tabul principal rămâne neatins.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+
+from playwright.async_api import Page
+
+from ..config import DECOY_MARKERS, MANIFEST_RE, SEGMENT_RE
+
+# După primul manifest mai așteptăm puțin: câștigă ultimul manifest valid
+# (la fel ca în tabul Embed, unde contează ultimul eveniment STREAM).
+CAPTURE_SETTLE_S = 2.5
+CAPTURE_MANIFEST_GRACE_S = 6.0   # cât mai așteptăm un manifest după ce am încercat să pornim redarea
+HUMAN_DELAY_S = (0.8, 2.5)       # pauză aleatorie înainte de a acționa pe pagină (nu intrăm ca un robot)
+
+# Semne clare de protecție anti-bot (Cloudflare etc.).
+ANTIBOT_STATUSES = frozenset({403, 429})
+ANTIBOT_TITLE_RE = re.compile(
+    r"just a moment|attention required|verify you are human|checking your browser|"
+    r"access denied|are you a robot|captcha|ddos protection",
+    re.IGNORECASE,
+)
+
+
+class AntiBotDetected(Exception):
+    """Site-ul a răspuns cu o pagină de verificare / blocare, nu cu pagina normală."""
+
+
+async def check_antibot(page: Page, response) -> None:
+    """Ridică AntiBotDetected dacă pagina abia încărcată e o blocare sau o verificare."""
+    if response is not None and response.status in ANTIBOT_STATUSES:
+        raise AntiBotDetected(f"HTTP {response.status} pe pagina principală")
+    title = await page.title()
+    if ANTIBOT_TITLE_RE.search(title or ""):
+        raise AntiBotDetected(f"pagină de verificare («{title[:50]}»)")
+
+
+class Capture:
+    """Starea izolată a unei capturi (un tab)."""
+
+    def __init__(self) -> None:
+        self.manifests: list[tuple[str, str]] = []  # (url, referer), în ordinea apariției
+        self.hits = 0                                # manifeste + segmente observate
+        self.first_manifest = asyncio.Event()
+        self._seen: set[str] = set()
+
+    def on_response(self, response) -> None:
+        # Handler de eveniment Playwright: nu are voie să arunce.
+        try:
+            if response.status >= 400:
+                return
+
+            url = response.url
+            path = url.split("?", 1)[0]
+            content_type = (response.headers or {}).get("content-type", "").lower()
+            is_manifest = (
+                bool(MANIFEST_RE.search(path)) or "mpegurl" in content_type or "dash+xml" in content_type
+            )
+
+            if is_manifest or SEGMENT_RE.search(path):
+                self.hits += 1
+
+            if is_manifest and path not in self._seen:
+                self._seen.add(path)
+                self.manifests.append((url, response.request.headers.get("referer", "")))
+                self.first_manifest.set()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def wait_manifest(capture: Capture, seconds: float) -> bool:
+    try:
+        await asyncio.wait_for(capture.first_manifest.wait(), timeout=seconds)
+        return True
+    except asyncio.TimeoutError:
+        return False
+
+
+async def settle(capture: Capture) -> None:
+    await asyncio.sleep(CAPTURE_SETTLE_S)
+
+
+async def manifest_is_real(context, url: str, referer: str) -> bool:
+    """False pentru manifeste decoy (segmente tiktokcdn) sau care nu se pot citi."""
+    if context is None:
+        return False
+    headers = {"Referer": referer} if referer else {}
+    try:
+        response = await context.request.get(url, headers=headers, timeout=8000)
+        if not response.ok:
+            return False
+        body = (await response.text()).lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return not any(marker in body for marker in DECOY_MARKERS)
+
+
+async def pick_real_manifest(context, capture: Capture) -> tuple[str, str, str]:
+    """(url, referer, motiv). Ultimul manifest valid; fără el, `motiv` spune de ce."""
+    for url, referer in reversed(capture.manifests):
+        if await manifest_is_real(context, url, referer):
+            return url, referer, ""
+    if capture.manifests:
+        return "", "", "doar manifeste decoy"
+    return "", "", "nu a apărut niciun manifest"
+
+
+async def close_page(page: Page | None) -> None:
+    """Închide tabul mereu, fără să ridice excepții (tab deja închis / Chrome oprit)."""
+    if page is None:
+        return
+    try:
+        await page.close()
+    except Exception:  # noqa: BLE001
+        pass

@@ -1,0 +1,263 @@
+"""Persistența catalogului (channels.json) și a streamurilor (streams.json)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from ..config import CHANNELS_FILE, PACKAGE_DATA_DIR, STREAMS_FILE
+from ..util import norm_name_variants, now_iso
+from .entries import (
+    EPG_MODES,
+    EPG_NONE,
+    ST_OK,
+    ST_UNKNOWN,
+    CatalogEntry,
+    StreamRecord,
+)
+
+FORMAT_VERSION = 1
+
+
+def read_json(path: Path) -> Any | None:
+    """Citește un JSON; dacă e corupt îl păstrează ca .corrupt-<ts> și întoarce None."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+
+    try:
+        return json.loads(text)
+    except ValueError:
+        backup = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+        try:
+            shutil.copy2(path, backup)
+        except OSError:
+            pass
+        return None
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    """Scriere atomică: un crash în timpul salvării nu lasă fișier pe jumătate scris."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def make_key(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return cleaned or "canal"
+
+
+class Catalog:
+    """Șablonul de canale: ordine, nume, EPG, grup. Folosit doar din thread-ul UI."""
+
+    def __init__(self, path: Path = CHANNELS_FILE, default_path: Path | None = None) -> None:
+        self.path = path
+        self.default_path = default_path or (PACKAGE_DATA_DIR / "channels.default.json")
+        self.entries: list[CatalogEntry] = []
+
+    # ---------- încărcare / salvare ----------
+
+    def load(self) -> None:
+        raw = read_json(self.path)
+        seeded = False
+
+        if raw is None:
+            raw = read_json(self.default_path)
+            seeded = True
+
+        self.entries = []
+        rows = raw.get("entries") if isinstance(raw, dict) else None
+        seen: set[str] = set()
+
+        for item in rows if isinstance(rows, list) else []:
+            entry = CatalogEntry.from_dict(item)
+            if entry is None:
+                continue
+            entry.key = self._dedupe(entry.key, seen)  # cheile existente rămân neschimbate
+            seen.add(entry.key)
+            self.entries.append(entry)
+
+        if seeded and self.entries:
+            self.save()
+
+    def save(self) -> None:
+        write_json_atomic(
+            self.path,
+            {"version": FORMAT_VERSION, "entries": [e.to_dict() for e in self.entries]},
+        )
+
+    # ---------- acces ----------
+
+    def get(self, key: str) -> CatalogEntry | None:
+        for entry in self.entries:
+            if entry.key == key:
+                return entry
+        return None
+
+    def find(self, url: str = "", *names: str) -> CatalogEntry | None:
+        """Găsește intrarea după slug-ul URL-ului, apoi după nume normalizat."""
+        slug = urlparse(url).path.rstrip("/").split("/")[-1].lower() if url else ""
+        if slug:
+            for entry in self.entries:
+                if entry.slug == slug:
+                    return entry
+
+        wanted: set[str] = set()
+        for name in names:
+            if name:
+                wanted |= norm_name_variants(name)
+        if not wanted:
+            return None
+
+        for entry in self.entries:
+            if entry.name_keys() & wanted:
+                return entry
+        return None
+
+    # ---------- modificări ----------
+
+    @staticmethod
+    def _dedupe(key: str, used: set[str]) -> str:
+        candidate, n = key, 2
+        while candidate in used:
+            candidate = f"{key}-{n}"
+            n += 1
+        return candidate
+
+    def add(self, entry: CatalogEntry) -> CatalogEntry:
+        """Adaugă la sfârșit; cheia se generează din nume dacă lipsește și e făcută unică."""
+        base = make_key(entry.key or entry.label or entry.source_label)
+        entry.key = self._dedupe(base, {e.key for e in self.entries})
+        self.entries.append(entry)
+        return entry
+
+    def remove(self, key: str) -> bool:
+        before = len(self.entries)
+        self.entries = [e for e in self.entries if e.key != key]
+        return len(self.entries) != before
+
+    def move(self, key: str, delta: int) -> bool:
+        """Mută intrarea cu `delta` poziții (negativ = mai sus). True dacă s-a mutat."""
+        index = next((i for i, e in enumerate(self.entries) if e.key == key), -1)
+        if index < 0:
+            return False
+        target = max(0, min(len(self.entries) - 1, index + delta))
+        if target == index:
+            return False
+        self.entries.insert(target, self.entries.pop(index))
+        return True
+
+    def set_epg(self, key: str, tvg_id: str, mode: str) -> None:
+        entry = self.get(key)
+        if entry is None or mode not in EPG_MODES:
+            return
+        entry.epg_mode = mode
+        entry.tvg_id = "" if mode == EPG_NONE else tvg_id
+
+
+class StreamStore:
+    """Streamurile găsite, cu starea ultimei verificări (streams.json)."""
+
+    def __init__(self, path: Path = STREAMS_FILE, seed_path: Path | None = None) -> None:
+        self.path = path
+        self.seed_path = seed_path or (PACKAGE_DATA_DIR / "streams.seed.json")
+        self.records: dict[str, StreamRecord] = {}
+
+    def load(self) -> None:
+        raw = read_json(self.path)
+        seeded = False
+
+        if raw is None:
+            raw = read_json(self.seed_path)
+            seeded = True
+
+        self.records = {}
+        rows = raw.get("streams") if isinstance(raw, dict) else None
+
+        if isinstance(rows, dict):
+            for key, item in rows.items():
+                record = StreamRecord.from_dict(item)
+                if record is not None and isinstance(key, str):
+                    self.records[key] = record
+
+        if seeded and self.records:
+            self.save()
+
+    def save(self) -> None:
+        write_json_atomic(
+            self.path,
+            {
+                "version": FORMAT_VERSION,
+                "streams": {k: r.to_dict() for k, r in self.records.items()},
+            },
+        )
+
+    def get(self, key: str) -> StreamRecord | None:
+        return self.records.get(key)
+
+    def url_for(self, key: str) -> str:
+        record = self.records.get(key)
+        return record.url if record else ""
+
+    def set_found(self, key: str, url: str, referer: str = "") -> bool:
+        """Înregistrează un stream detectat. Un URL nou resetează starea verificării."""
+        url = url.strip()
+        if not url:
+            return False
+
+        current = self.records.get(key)
+        if current is not None and current.url == url:
+            if referer and referer != current.referer:
+                current.referer = referer
+                return True
+            return False
+
+        fresh = StreamRecord(url=url, referer=referer, status=ST_UNKNOWN, found_at=now_iso())
+        if current is not None:
+            # Un URL nou resetează verificarea, dar NU planificarea: altfel contorul de
+            # încercări s-ar goli la fiecare captură și reîncercările n-ar mai avea limită.
+            fresh.next_check = current.next_check
+            fresh.refresh_due = current.refresh_due
+            fresh.attempts = current.attempts
+            fresh.giveups = current.giveups
+            fresh.errors = current.errors
+        self.records[key] = fresh
+        return True
+
+    def apply_check(self, key: str, status: str, detail: str = "") -> None:
+        record = self.records.get(key)
+        if record is None:
+            return
+        stamp = now_iso()
+        record.status = status
+        record.detail = detail
+        record.last_check = stamp
+        if status == ST_OK:
+            record.last_ok = stamp
+
+    def drop(self, key: str) -> None:
+        self.records.pop(key, None)
+
+    def duplicates(self) -> list[list[str]]:
+        """Grupuri de canale cu același stream (aceeași cale URL, indiferent de host)."""
+        groups: dict[str, list[str]] = {}
+        for key, record in self.records.items():
+            path = urlparse(record.url).path
+            if len(path) > 8:
+                groups.setdefault(path, []).append(key)
+        return [keys for keys in groups.values() if len(keys) > 1]
