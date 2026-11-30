@@ -1,0 +1,277 @@
+# FAZA 3C.2 — HARDENING REZOLUȚIE INDIVIDUALĂ VOD
+## Validare URL, identificare neambiguă, rezultate stale și consum controlat
+
+**Repository:** `peceteion-arch/tvul`  
+**Branch:** `main`  
+**Bază obligatorie:** ultimul commit FAZA 3C.1 de pe GitHub.
+
+---
+
+## 1. ROL ȘI OBIECTIV
+
+Acționează ca un Senior Python Developer.
+
+Corectează punctual problemele identificate la auditul FAZA 3C.1.
+
+Nu rescrie implementarea. Nu schimba arhitectura. Nu introduce abstracții sau infrastructură suplimentară fără necesitate demonstrată.
+
+Obiectivul este să facem rezoluția individuală VOD sigură înainte de a începe faza separată de verificare HTTP.
+
+Păstrează complet separarea dintre:
+
+- scanarea obișnuită a listei VOD;
+- rezoluția individuală a unui `prog_id`.
+
+## 2. VALIDAREA REALĂ A URL-ULUI
+
+În `_resolve_finished()`, implementarea actuală folosește:
+
+```python
+success = bool(stream_url)
+```
+
+Această verificare nu este suficientă. Un text nenul nu înseamnă URL valid.
+
+### Cerințe
+
+1. Inspectează `tvtester/util.py` și identifică validatorul existent `is_http_url()`.
+2. Folosește validatorul existent, fără să creezi o a doua implementare.
+3. Acceptă numai URL-uri HTTP/HTTPS valide conform regulilor validatorului existent.
+4. Dacă URL-ul lipsește, este gol sau invalid:
+   - `success=False`;
+   - `stream_url=""` în rezultatul publicat;
+   - `reason` explică precis problema;
+   - nu folosi URL-ul vechi din store ca fallback.
+5. Nu modifica `tvtester/util.py` decât dacă identifici o deficiență concretă în validator. Orice modificare trebuie justificată și testată.
+6. Nu efectua nicio cerere HTTP în această fază.
+
+Verifică inclusiv:
+- `""`;
+- șir cu spații;
+- `not-a-url`;
+- `javascript:...`;
+- URL cu schemă FTP;
+- URL HTTP valid;
+- URL HTTPS valid.
+
+Nu accepta automat URL-uri doar pentru că încep cu `http`.
+
+## 3. IDENTIFICAREA EXACTĂ ȘI NEAMBIGUĂ A PROGRAMULUI
+
+Codul actual folosește `next(...)` și acceptă prima potrivire după `prog_id`.
+
+Acest comportament este insuficient dacă lista returnată conține ID-uri duplicate.
+
+### Cerințe
+
+1. Caută toate intrările din `result["vod"]` al căror `prog_id`, după normalizarea deja folosită în proiect, corespunde exact cu `slot.prog_id`.
+2. Dacă există exact o potrivire, continuă procesarea.
+3. Dacă nu există nicio potrivire, publică eșec controlat.
+4. Dacă există mai multe potriviri, publică eșec controlat pentru identificare ambiguă.
+5. Nu alege primul sau ultimul element arbitrar.
+6. Nu prelua URL-ul unui alt `prog_id`.
+7. Nu modifica lista VOD persistentă.
+
+Testează:
+- un singur ID corect;
+- ID solicitat absent;
+- două intrări cu același ID;
+- ID-uri diferite;
+- ID cu spații în jur, dacă normalizarea existentă le elimină.
+
+## 4. CANAL ȘTERS ÎNAINTE DE FINALIZAREA REZOLUȚIEI
+
+În `_resolve_finished()`, dacă `self.store.get(key)` returnează `None`, codul actual poate continua și publica rezultatul.
+
+Corectează acest caz.
+
+### Reguli
+
+1. Dacă intrarea canalului nu mai există în store la momentul finalizării, rezultatul nu trebuie publicat în `_resolve_results`.
+2. Nu recrea intrarea.
+3. Nu modifica store-ul.
+4. Nu apela Monitor.
+5. Slotul trebuie eliberat în continuare.
+6. Scrie un mesaj de diagnostic potrivit, fără să pretinzi că rezoluția a fost livrată.
+
+Adaugă test care șterge intrarea înainte de finalizarea Future-ului și verifică faptul că rezultatul nu este publicat.
+
+## 5. PĂSTRAREA MOTIVULUI REAL AL ERORII
+
+Verifică fluxul de rezultat din `scan_tvtun_tab()` și `_tvtun_tab_flow()`.
+
+Dacă scanarea a eșuat din cauza:
+- anti-bot;
+- timeout;
+- excepție;
+- pagină inaccesibilă;
+- altă eroare raportată de infrastructura existentă,
+
+nu înlocui motivul real cu mesajul generic „programul solicitat nu a fost găsit”.
+
+### Cerințe
+
+1. Inspectează structura reală a rezultatului returnat de browser.
+2. Identifică câmpurile existente pentru status, eroare sau diagnostic.
+3. Folosește informația disponibilă pentru a construi `reason`.
+4. Dacă scanarea a fost executată cu succes, dar ID-ul nu există, folosește motivul „programul solicitat nu a fost găsit”.
+5. Dacă există duplicate, folosește motivul „identificare ambiguă”.
+6. Nu inventa un motiv tehnic care nu este susținut de rezultat.
+7. Nu modifica infrastructura browserului sau `tvtester/sources/tvtun.py` decât dacă demonstrezi că informația necesară nu poate fi obținută altfel. Orice modificare trebuie justificată.
+
+Adaugă teste distincte pentru eroare anti-bot, timeout/excepție și program absent, în măsura în care structura existentă permite diferențierea lor.
+
+## 6. CONSUMATOR CONTROLAT PENTRU REZULTATE
+
+FAZA 3C.1 a introdus `VodResolveResult` și `_resolve_results`.
+
+Verifică dacă există deja o metodă publică sau internă potrivită pentru preluarea rezultatelor.
+
+Dacă nu există, adaugă o metodă minimală și clară, de exemplu:
+
+```python
+def get_resolve_results(self, limit: int = 0) -> list[VodResolveResult]:
+    ...
+```
+
+Poți folosi alt nume dacă se potrivește mai bine convențiilor existente.
+
+### Cerințe
+
+1. Consumatorul trebuie să poată prelua rezultatele fără să acceseze direct atributul privat `_resolve_results`.
+2. `limit=0` poate însemna toate rezultatele disponibile.
+3. Pentru `limit>0`, returnează maximum numărul cerut.
+4. Rezultatele preluate trebuie eliminate din coadă, nu returnate repetat.
+5. Nu pierde rezultatele care depășesc limita.
+6. Nu introduce polling, thread sau timer nou.
+7. Nu introduce evenimente UI.
+8. Nu implementa încă verificarea HTTP sau salvarea URL-ului.
+9. Nu crea un consumator fictiv doar pentru a goli coada.
+10. Adaugă teste pentru:
+    - preluarea tuturor rezultatelor;
+    - preluarea limitată;
+    - păstrarea rezultatelor rămase;
+    - coadă goală;
+    - rezultatul poate fi consumat o singură dată.
+
+Dacă există deja un mecanism adecvat, reutilizează-l și testează-l, fără duplicare.
+
+## 7. SIGURANȚA ANULĂRII — REGRESIE
+
+Nu modifica semantica de anulare care a fost corectată în FAZA 3C.1.
+
+Verifică din nou:
+
+- `cancel_scheduled()`;
+- `cancel_all()`;
+- `forget()`;
+- `_harvest()`;
+- `_resolve_finished()`.
+
+Confirmă că:
+1. Rezoluția individuală nu apelează `Monitor.abort_capture()`.
+2. Rezultatele anulate nu ajung în coada de rezultate.
+3. Slotul este eliberat.
+4. Capturile manuale și programate continuă să funcționeze normal după terminarea rezoluției individuale.
+5. O captură nouă nu poate porni simultan cu rezoluția individuală.
+
+Nu modifica `Monitor` și nu modifica arhitectura browserului.
+
+## 8. TESTE OBLIGATORII
+
+Extinde testele existente, fără să elimini sau să slăbești testele FAZA 3C.1.
+
+Adaugă teste pentru toate cazurile descrise mai sus.
+
+Verifică în mod explicit:
+
+- URL HTTP valid;
+- URL HTTPS valid;
+- URL invalid;
+- URL gol;
+- schema neacceptată;
+- ID absent;
+- ID duplicat;
+- identificare exactă;
+- canal șters înainte de finalizare;
+- eroare anti-bot;
+- timeout;
+- excepție Future;
+- păstrarea motivului real;
+- preluare integrală a rezultatelor;
+- preluare limitată;
+- păstrarea rezultatelor rămase;
+- consum unic;
+- coadă goală;
+- anulare fără apeluri Monitor;
+- rezultat întârziat după anulare;
+- regresia scanării obișnuite.
+
+Folosește mock-uri. Nu porni Chrome și nu accesa rețeaua.
+
+## 9. RESTRICȚII STRICTE
+
+Nu modifica:
+
+- `tvtester/catalog/monitor.py`;
+- `tvtester/catalog/tvtun_store.py`;
+- `tvtester/settings.py`;
+- arhitectura browserului;
+- mecanismul de scanare completă;
+- monitorizarea LIVE;
+- verificarea HTTP existentă.
+
+Nu implementa:
+
+- verificare HTTP pentru URL-ul nou;
+- salvare URL în store;
+- reparare automată;
+- retry/backoff;
+- declanșare automată după `ST_DEAD`;
+- butoane UI;
+- setări noi;
+- modificări de schemă;
+- dependențe noi.
+
+Nu schimba comportamentul scanării normale pentru a simplifica testele rezoluției individuale.
+
+## 10. VALIDARE FINALĂ
+
+Execută:
+
+```bash
+pytest -q
+```
+
+Execută separat testele TvTun și testele monitorului.
+
+Inspectează diff-ul complet.
+
+Caută în ramura individuală orice apel accidental către:
+- `apply_scan()`;
+- `apply_check()`;
+- `Monitor.abort_capture()`;
+- `Monitor.on_check()`;
+- `Monitor.on_capture_result()`.
+
+Verifică explicit că rezultatele invalide, ambigue, anulate sau aparținând canalelor șterse nu sunt publicate ca rezultate reușite.
+
+Nu declara testele trecute dacă nu au fost executate efectiv.
+
+## 11. RAPORT FINAL
+
+Prezintă:
+
+1. Commit hash.
+2. Fișiere modificate.
+3. Funcțiile și clasele modificate.
+4. Cum este validat URL-ul.
+5. Cum este tratată identificarea ambiguă.
+6. Cum sunt eliminate rezultatele pentru canale șterse.
+7. Cum sunt păstrate motivele reale ale erorilor.
+8. Cum funcționează consumatorul rezultatelor.
+9. Confirmarea izolării față de store și Monitor.
+10. Numărul exact de teste passed/failed/skipped.
+11. Orice limitare rămasă.
+
+**OPREȘTE-TE DUPĂ FAZA 3C.2. Nu începe verificarea HTTP, salvarea URL-ului sau repararea automată. Așteaptă auditul codului.**
