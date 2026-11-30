@@ -1,0 +1,258 @@
+# FAZA 3C.1 — CORECTAREA REZOLUȚIEI INDIVIDUALE VOD
+## Izolare completă, transmiterea rezultatului și anulare sigură
+
+**Repository:** `peceteion-arch/tvul`  
+**Branch:** `main`  
+**Bază de lucru:** ultimul commit FAZA 3C din GitHub.
+
+## 1. ROL ȘI OBIECTIV
+
+Acționează ca un Senior Python Developer, cu responsabilitate asupra corectitudinii arhitecturale, concurenței și testelor.
+
+Corectează exclusiv problemele identificate la auditul FAZA 3C.
+
+Nu rescrie arhitectura existentă. Nu introduce mecanisme noi inutile. Nu modifica fluxurile funcționale care sunt deja corecte.
+
+Obiectivul este ca rezoluția individuală a unui VOD să:
+
+1. Deschidă captura Chrome folosind infrastructura existentă.
+2. Rezolve exclusiv programul identificat prin `prog_id`.
+3. Extraga URL-ul și refererul corespunzător acelui program.
+4. Transmită rezultatul către un mecanism intern clar, fără să modifice store-ul.
+5. Nu afecteze monitorizarea canalului.
+6. Elibereze corect slotul în toate situațiile, inclusiv anulare și timeout.
+
+## 2. CONTEXT ARHITECTURAL OBLIGATORIU
+
+Există două operațiuni diferite:
+
+**A. Scanarea completă a paginii TvTun**
+- Descoperă lista programelor VOD.
+- Identifică `prog_id`.
+- Poate rezolva primele N programe, dacă `resolve_first` este configurat.
+- Rezultatul este procesat prin `_scan_finished()` și `entry.apply_scan()`.
+- Poate modifica lista persistentă.
+
+**B. Rezoluția individuală VOD**
+- Primește un `prog_id` deja cunoscut.
+- Deschide pagina TvTun folosind browserul existent.
+- Solicită rezolvarea acelui singur program.
+- Extrage rezultatul numai pentru ID-ul cerut.
+- Nu modifică lista VOD și nici starea persistentă.
+- Nu trebuie tratată ca scanare programată obișnuită.
+
+Aceste două fluxuri trebuie să rămână complet separate la nivelul procesării rezultatelor și al gestionării monitorului.
+
+## 3. PROBLEMA 1 — TRANSMITEREA REZULTATULUI INDIVIDUAL
+
+În implementarea actuală, `_resolve_finished()` extrage:
+
+- `prog_id`
+- `stream_url`
+- `referer`
+- `title`
+
+Dar valorile nu sunt transmise mai departe. URL-ul este practic pierdut după logare.
+
+Corectează această problemă.
+
+### Cerințe
+
+Definește un mecanism intern simplu și coerent prin care rezultatul individual să poată fi preluat ulterior de driver.
+
+Poți utiliza un dataclass dedicat și o coadă internă de rezultate sau un mecanism echivalent, dacă se integrează mai bine în arhitectura existentă.
+
+Rezultatul trebuie să conțină cel puțin:
+
+- `entry_key`
+- `prog_id`
+- `title`
+- `stream_url`
+- `referer`
+- `success`
+- `reason`
+
+Reguli:
+
+1. Rezultatul trebuie asociat întotdeauna cu `entry_key` și `prog_id` originale.
+2. Dacă lista returnată conține mai multe VOD-uri, selectează exclusiv elementul al cărui `prog_id` corespunde exact ID-ului solicitat.
+3. Nu accepta un URL aparținând altui program.
+4. Dacă programul lipsește, URL-ul este gol sau rezultatul este invalid, raportează eșecul.
+5. Nu inventa valori și nu utiliza URL-uri vechi din store ca fallback.
+6. Nu scrie rezultatul în `TvTunEntry`, `TvTunItem` sau `tvtun.json`.
+7. Nu apela `apply_scan()`, `apply_check()` sau metodele `Monitor` pentru acest rezultat.
+8. Rezultatul trebuie să poată fi preluat de o componentă internă ulterioară, care va realiza verificarea HTTP într-o fază separată.
+
+Nu introduce evenimente UI noi dacă o coadă internă este suficientă.
+
+Dacă alegi o coadă, definește clar cine o consumă și cum se evită pierderea rezultatelor. Nu crea o coadă care acumulează rezultate fără niciun mecanism de preluare.
+
+În această fază nu implementa încă verificarea HTTP și nici salvarea URL-ului.
+
+## 4. PROBLEMA 2 — ANULAREA REZOLUȚIEI INDIVIDUALE
+
+În codul actual, `_resolve_single_vod()` creează slotul cu `manual=False`.
+
+Acest lucru face ca `cancel_scheduled()` și `cancel_all()` să poată apela:
+
+`self.monitor.abort_capture(key, self.store.get(key))`
+
+pentru o rezoluție individuală, deși aceasta nu a pornit prin `monitor.mark_capture_started()`.
+
+Corectează gestionarea.
+
+### Reguli obligatorii
+
+- Sloturile individuale nu sunt capturi programate obișnuite.
+- Anularea unui slot individual nu trebuie să apeleze `Monitor.abort_capture()`.
+- `cancel_scheduled()` trebuie să anuleze numai capturile programate obișnuite, fără să afecteze o rezoluție individuală.
+- `cancel_all()` trebuie să anuleze și rezoluțiile individuale, dar fără să modifice starea monitorului pentru acestea.
+- `forget()` trebuie să gestioneze corect un slot individual, fără să afecteze alt canal.
+- După anulare, slotul trebuie eliminat și nu trebuie să rămână blocată posibilitatea de a porni o captură nouă.
+- Rezultatele unei operațiuni anulate nu trebuie procesate ulterior ca rezultate valide.
+
+Nu rezolva problema prin schimbarea arbitrară a valorii `manual`. Păstrează distincția semantică între:
+- scanare manuală;
+- scanare programată;
+- rezoluție individuală VOD.
+
+Folosește câmpul `individual` deja existent sau extinde minimal modelul slotului, dacă este necesar.
+
+## 5. PROBLEMA 3 — GESTIONAREA SIGURĂ A SLOTULUI
+
+Verifică toate căile de terminare:
+
+- Future finalizat cu rezultat valid;
+- Future finalizat fără URL;
+- Future cu excepție;
+- Future anulat;
+- timeout;
+- canal șters între timp;
+- rezultat fără `prog_id` solicitat;
+- rezultat cu mai multe programe.
+
+În toate cazurile:
+
+1. Slotul trebuie eliberat.
+2. Nu trebuie executată procesarea obișnuită `_scan_finished()` pentru o captură individuală.
+3. Nu trebuie modificat store-ul.
+4. Nu trebuie modificată starea monitorului.
+5. Nu trebuie acceptat un rezultat întârziat după anulare.
+
+Verifică și dacă anularea Future chiar închide tabul temporar prin infrastructura Playwright existentă. Nu modifica browser engine dacă mecanismul actual este deja corect.
+
+## 6. TESTE OBLIGATORII
+
+Extinde testele existente din `tests/test_tvtun_vod_check.py` sau creează un fișier separat dacă este mai curat.
+
+Folosește exclusiv mock-uri. Nu porni Chrome și nu accesa rețeaua.
+
+Testează cel puțin:
+
+### Rezultatul individual
+
+1. Rezultatul conține `entry_key` corect.
+2. Rezultatul conține `prog_id` solicitat.
+3. `stream_url` este transmis mai departe.
+4. `referer` este transmis mai departe.
+5. `title` este transmis mai departe.
+6. Dacă rezultatul conține mai multe VOD-uri, este selectat exclusiv ID-ul solicitat.
+7. Un alt `prog_id` nu poate furniza URL-ul.
+8. Lipsa programului solicitat produce eșec.
+9. URL gol produce eșec.
+10. Excepția Future produce rezultat de eșec sau eroare internă controlată, fără blocarea driverului.
+11. Rezultatul poate fi preluat de consumatorul intern.
+
+### Izolarea store-ului
+
+12. `TvTunEntry.items` rămâne identic.
+13. Toate câmpurile `TvTunItem` rămân identice.
+14. URL-urile și referer-ele existente nu sunt suprascrise.
+15. Nu se apelează `apply_scan()`.
+16. Nu se apelează `apply_check()`.
+17. Nu se apelează `Monitor.on_check()`.
+18. Nu se apelează `Monitor.on_capture_result()`.
+
+### Anulare și concurență
+
+19. `cancel_scheduled()` nu anulează o rezoluție individuală.
+20. `cancel_scheduled()` nu apelează `Monitor.abort_capture()` pentru o rezoluție individuală.
+21. `cancel_all()` anulează rezoluția individuală fără `Monitor.abort_capture()`.
+22. `forget()` anulează slotul individual fără să afecteze monitorul altui canal.
+23. După anulare, slotul este eliberat.
+24. După anulare, un rezultat întârziat nu este publicat ca rezultat valid.
+25. O captură manuală nu poate porni simultan cu una individuală.
+26. O captură programată nu poate porni simultan cu una individuală.
+27. După terminarea rezoluției individuale, scanările manuale și programate pot continua normal.
+
+### Regresie
+
+28. Fluxul normal de scanare continuă să apeleze `_scan_finished()`.
+29. Scanarea normală continuă să utilizeze `apply_scan()`.
+30. Parametrii normali `resolve_ids` și `resolve_first` rămân funcționali.
+
+Nu modifica testele existente doar pentru a le face să treacă. Păstrează testele de regresie și adaugă acoperirea lipsă.
+
+## 7. RESTRICȚII STRICTE
+
+Nu modifica:
+
+- `tvtester/sources/tvtun.py`, decât dacă identifici o problemă concretă necesară pentru transmiterea rezultatului; justifică orice modificare.
+- `tvtester/recheck.py`
+- `tvtester/catalog/monitor.py`
+- `tvtester/catalog/tvtun_store.py`
+- `tvtester/settings.py`
+- arhitectura browserului;
+- verificarea HTTP existentă;
+- monitorizarea LIVE;
+- mecanismul de scanare completă a listei VOD.
+
+Nu implementa:
+
+- salvarea noului URL;
+- verificarea HTTP a noului URL;
+- repararea automată a streamului;
+- retry/backoff pentru rezoluția individuală;
+- declanșarea automată după `ST_DEAD`;
+- butoane sau modificări UI;
+- setări noi;
+- modificări de schemă persistentă.
+
+Nu adăuga dependențe.
+
+Nu duplica infrastructura existentă.
+
+## 8. VALIDARE FINALĂ
+
+Execută:
+
+`pytest -q`
+
+Verifică separat testele TvTun și testele monitorului.
+
+Inspectează diff-ul complet și caută apeluri accidentale către:
+- `apply_scan`
+- `apply_check`
+- `Monitor.abort_capture`
+- `Monitor.on_check`
+- `Monitor.on_capture_result`
+
+în ramurile de rezoluție individuală și anulare.
+
+Verifică și că fluxul normal de scanare nu a fost afectat.
+
+## 9. RAPORT FINAL OBLIGATORIU
+
+Prezintă:
+
+1. Commit hash.
+2. Fișiere modificate.
+3. Funcțiile și clasele modificate.
+4. Mecanismul ales pentru transmiterea rezultatului.
+5. Cum poate fi preluat rezultatul ulterior.
+6. Cum ai separat anularea individuală de scanările programate.
+7. Confirmarea că store-ul și monitorul rămân nemodificate de rezoluția individuală.
+8. Numărul exact de teste trecute/eșuate/skipped.
+9. Orice limitare rămasă.
+
+**IMPORTANT: Oprește-te după FAZA 3C.1. Nu începe verificarea HTTP, salvarea URL-ului sau repararea automată. Așteaptă auditul următor.**
