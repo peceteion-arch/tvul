@@ -241,3 +241,162 @@ def test_vod_check_finished_updates_item_and_entry(tmp_path):
     assert e.attempts == entry_attempts_before
     assert e.refresh_due == entry_refresh_before
     assert "a:1" not in driver.checking
+
+
+# ---------- FAZA 3B: rezoluție Chrome țintită pentru un singur VOD ----------
+
+def _make_driver_with_browser():
+    """Driver cu un browser fake care înregistrează apelurile scan_tvtun_tab."""
+    from concurrent.futures import Future
+    import tvtester.ui.tvtun_driver as td
+
+    class _Browser:
+        def __init__(self):
+            self.calls = []
+            self.futures = []
+
+        def scan_tvtun_tab(self, url, timeout, resolve_ids=(), resolve_first=0):
+            future = Future()
+            self.calls.append({
+                "url": url, "timeout": timeout,
+                "ids": tuple(resolve_ids), "first": resolve_first,
+            })
+            self.futures.append(future)
+            return future
+
+    class _App:
+        def __init__(self, browser):
+            self._browser = browser
+            self._settings = mock.Mock()
+            self._settings.recheck_workers = 2
+            self._settings.recheck_timeout_s = 0.5
+            self._settings.tvtun_interval_min = 60
+            self._settings.tvtun_monitor_enabled = False
+            self.browser_state = "ready"
+            self.log_line = mock.Mock()
+
+        settings = property(lambda self: self._settings)
+        browser = property(lambda self: self._browser)
+
+        def safe(self, action, *args):
+            return action(*args)
+
+    browser = _Browser()
+    app = _App(browser)
+    tab = mock.Mock()
+    tab.app = app
+
+    from tvtester.ui.tvtun_driver import TvTunDriver
+    driver = TvTunDriver.__new__(TvTunDriver)
+    driver.tab = tab
+    driver.app = app
+    driver.store = mock.Mock()
+    driver.store.get = mock.Mock(return_value=None)
+    driver.checking = set()
+    driver.dirty = False
+    driver._results = _make_results()
+    driver.monitor = Monitor(lambda: MonitorPolicy(interval_min=60))
+    driver.slots = {}
+    return driver, browser
+
+
+def test_resolve_single_vod_passes_one_prog_id():
+    """Rezoluția transmite exact un singur prog_id."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    result = driver._resolve_single_vod(e, "42")
+    assert result is True
+    assert len(browser.calls) == 1
+    call = browser.calls[0]
+    assert call["ids"] == ("42",), "transmite un singur prog_id"
+    assert call["url"] == e.url
+    assert call["first"] == e.resolve_first
+
+
+def test_resolve_single_vod_uses_url_and_resolve_first():
+    """URL-ul canalului și resolve_first sunt transmise corect."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", resolve_first=5, mode="VOD")
+    driver._resolve_single_vod(e, "9")
+    assert browser.calls[0]["url"] == "https://tvtun.com/canal/?url=a"
+    assert browser.calls[0]["first"] == 5
+    assert browser.calls[0]["ids"] == ("9",)
+
+
+def test_resolve_single_vod_creates_slot_with_channel_key():
+    """Rezultatul este asociat cu cheia canalului (prin self.slots)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="canal-x", url="https://tvtun.com/canal/?url=x", mode="VOD")
+    driver._resolve_single_vod(e, "7")
+    assert "canal-x" in driver.slots, "slot-ul e indexat după cheia canalului"
+    slot = driver.slots["canal-x"]
+    assert slot.future is browser.futures[0]
+    assert slot.manual is False
+
+
+def test_resolve_single_vod_blocks_second_capture():
+    """Nu se lansează o a doua captură cât timp există deja una activă."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    assert driver._resolve_single_vod(e, "1") is True
+    # slot activ -> a doua solicitare e respinsă
+    assert driver._resolve_single_vod(e, "2") is False
+    assert len(browser.calls) == 1, "doar prima a fost lansată"
+
+
+def test_resolve_single_vod_does_not_modify_item_state():
+    """Rezoluția nu modifică starea/URL-ul itemului salvat."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    item = TvTunItem(prog_id="1", title="F1", stream_url="http://cdn/1.m3u8",
+                     referer="R1", resolved_at="2026-11-30T12:00:00",
+                     status="ok", attempts=2, giveups=1, errors=0)
+    e.items = [item]
+
+    # snapshot înainte
+    before = (item.stream_url, item.referer, item.resolved_at, item.status,
+              item.attempts, item.giveups, item.errors, item.next_check, item.last_check)
+
+    driver._resolve_single_vod(e, "1")
+
+    # după: itemul nu e atins (rezoluția nu apasă încă nimic în TvTunItem)
+    after = (item.stream_url, item.referer, item.resolved_at, item.status,
+             item.attempts, item.giveups, item.errors, item.next_check, item.last_check)
+    assert before == after, "rezoluția nu modifică starea persistată a itemului"
+
+
+def test_resolve_single_vod_no_slot_on_error():
+    """O eroare la lansare (browser None) nu lasă un slot blocat."""
+    import tvtester.ui.tvtun_driver as td
+
+    driver, browser = _make_driver_with_browser()
+    # face scan_tvtun_tab să arunce -> safe() întoarce None
+    def boom(*args, **kwargs):
+        raise RuntimeError("eroare simulată")
+    driver.app.safe = mock.Mock(side_effect=boom, return_value=None)
+    driver.app.safe = mock.Mock(return_value=None)  # safe întoarce None la eroare
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    result = driver._resolve_single_vod(e, "1")
+    assert result is False
+    assert driver.slots == {}, "fără slot la eroare"
+
+
+def test_resolve_single_vod_blocked_when_browser_not_ready():
+    """Browserul ne-«ready» blochează rezoluția (nu lansează, nu lasă slot)."""
+    driver, browser = _make_driver_with_browser()
+    driver.app.browser_state = "stopped"
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    assert driver._resolve_single_vod(e, "1") is False
+    assert driver.slots == {}
+    assert browser.calls == []
+
+
+def test_resolve_single_vod_does_not_affect_manual_or_scheduled_scans():
+    """Fluxul de scanare manuală / programată nu e afectat de prezența metodei."""
+    driver, browser = _make_driver_with_browser()
+    driver.manual_queue = []
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver._resolve_single_vod(e, "3")
+    assert driver.manual_queue == [], "rezoluția nu adaugă în coada manuală"
+    assert "a" in driver.slots, "slot-ul e activ pentru captura țintită"
+    assert ("a", ("3",)) not in driver.manual_queue

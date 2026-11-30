@@ -199,6 +199,30 @@ class TvTunDriver:
         self.tab.refresh_row(entry.key)
         return True
 
+    def _resolve_single_vod(self, entry: TvTunEntry, prog_id: str) -> bool:
+        """Lansează o rezoluție Chrome țintită pentru un singul program VOD.
+
+        Solicită browserului `scan_tvtun_tab(entry.url, timeout, (prog_id,), entry.resolve_first)`.
+        Rezultul ajunge prin `self.slots` -> `_harvest()`, de unde se poate asocia cu `entry.key`
+        și `prog_id`. Nu modifică starea persistentă a itemului (faza următoare).
+
+        Păstrează mecanismul «un singur tab odată»: returnează False dacă există deja o captură
+        Chrome activă (`self.slots` nevid) sau dacă browserul nu răspunde.
+        """
+        if self.slots or self.app.browser_state != "ready":
+            return False
+        timeout = min(MAX_TIMEOUT_S, BASE_TIMEOUT_S + PER_RESOLVE_S * 1)
+        future = self.app.safe(
+            self.app.browser.scan_tvtun_tab, entry.url, timeout, (prog_id,), entry.resolve_first
+        )
+        if future is None:
+            return False   # eroare la lansare: nu lăsăm un slot blocat
+        self.slots[entry.key] = ScanSlot(future, time.monotonic(), manual=False, timeout=timeout)
+        self.dirty = True
+        self.app.log_line(Kind.INFO, f"{entry.display_name}: rezolv programul {prog_id}...")
+        self.tab.refresh_row(entry.key)
+        return True
+
     def _start_manual(self) -> None:
         if (
             self.slots
