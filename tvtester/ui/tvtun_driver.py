@@ -347,21 +347,36 @@ class TvTunDriver:
         self._spawn_checks(live)
 
         # VOD processing
-        for key, item in vod_due:
-            # Mark in-flight as (key, prog_id)
-            self.checking.add(f"{key}:{item.prog_id}")
-            self._spawn_vod_check(key, item)
+        self._spawn_vod_checks(vod_due)
 
     def _spawn_check(self, entry: TvTunEntry) -> None:
         self._spawn_checks([entry])
 
     def _spawn_vod_check(self, key: str, item) -> None:
+        """Pornește verificarea unui singur item VOD (folositorii: teste / interfețe)."""
+        self._spawn_vod_checks([(key, item)])
+
+    def _spawn_vod_checks(self, due: list[tuple[str, object]]) -> None:
+        """Rulează verificările VOD datorate într-un pool cu `recheck_workers` thread-uri,
+        exact ca fluxul LIVE. Păstrează forma rezultatului `(key, prog_id, CheckResult)`."""
+        items = [(key, item) for key, item in due
+                 if item.stream_url and f"{key}:{item.prog_id}" not in self.checking]
+        if not items:
+            return
+        # marchează in-flight ca (entry_key, prog_id)
+        self.checking.update(f"{key}:{item.prog_id}" for key, item in items)
         timeout = self.app.settings.recheck_timeout_s
+        workers = self.app.settings.recheck_workers
         results = self._results
 
+        def one(item: tuple[str, object]) -> tuple[str, str | None, CheckResult]:
+            key, vod = item
+            return key, vod.prog_id, check_stream(vod.stream_url, vod.referer, timeout)
+
         def run() -> None:
-            result = check_stream(item.stream_url, item.referer, timeout)
-            results.put((key, item.prog_id, result))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for outcome in pool.map(one, items):
+                    results.put(outcome)
 
         threading.Thread(target=run, name="tvtun-vod-check", daemon=True).start()
 
