@@ -301,12 +301,27 @@ class TvTunDriver:
             overdue = time.monotonic() - slot.started > slot.timeout + 30
             if not (slot.future.done() or overdue):
                 continue
-            if not slot.future.done():
-                slot.future.cancel()
+
             del self.slots[key]
+
             if slot.individual:
-                self._resolve_finished(key, slot)
+                # Diferențiază cele trei stări pentru sloturile individuale:
+                if slot.future.done():
+                    # Future finalizat (succes, excepție sau anulare) -> procesează rezultatul
+                    self._resolve_finished(key, slot)
+                else:
+                    # Timeout local: Future încă rulează
+                    cancelled = slot.future.cancel()
+                    if cancelled:
+                        # Anulare reușită: operația nu a pornit nici o rezoluție
+                        self._resolve_cancelled(key, slot)
+                    else:
+                        # Anulare nereușită: operația rulează deja -> timeout
+                        self._resolve_timed_out(key, slot)
             else:
+                # Scanare normală: comportamentul rămâne neschimbat
+                if not slot.future.done():
+                    slot.future.cancel()
                 self._scan_finished(key, slot)
 
     def _resolve_finished(self, key: str, slot: ScanSlot) -> None:
