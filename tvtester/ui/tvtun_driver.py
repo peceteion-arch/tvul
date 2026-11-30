@@ -42,10 +42,13 @@ MAX_TIMEOUT_S = 300.0
 class ScanSlot(CaptureSlot):
     """O scanare în curs (un tab deschis)."""
 
-    def __init__(self, future, started: float, manual: bool, timeout: float) -> None:
+    def __init__(self, future, started: float, manual: bool, timeout: float,
+                 individual: bool = False, prog_id: str = "") -> None:
         super().__init__(future, started)
         self.manual = manual
         self.timeout = timeout
+        self.individual = individual   # True = rezoluție individuală VOD (nu scanare de listă)
+        self.prog_id = prog_id        # programul țintit (doar pentru individual)
 
 
 class TvTunDriver:
@@ -209,16 +212,20 @@ class TvTunDriver:
         Păstrează mecanismul «un singur tab odată»: returnează False dacă există deja o captură
         Chrome activă (`self.slots` nevid) sau dacă browserul nu răspunde.
         """
+        if not prog_id or not prog_id.strip():
+            return False
         if self.slots or self.app.browser_state != "ready":
             return False
-        timeout = min(MAX_TIMEOUT_S, BASE_TIMEOUT_S + PER_RESOLVE_S * 1)
+        timeout = min(MAX_TIMEOUT_S, BASE_TIMEOUT_S + PER_RESOLVE_S)
         future = self.app.safe(
-            self.app.browser.scan_tvtun_tab, entry.url, timeout, (prog_id,), entry.resolve_first
+            self.app.browser.scan_tvtun_tab, entry.url, timeout, (prog_id,), 0
         )
         if future is None:
             return False   # eroare la lansare: nu lăsăm un slot blocat
-        self.slots[entry.key] = ScanSlot(future, time.monotonic(), manual=False, timeout=timeout)
-        self.dirty = True
+        self.slots[entry.key] = ScanSlot(
+            future, time.monotonic(), manual=False, timeout=timeout,
+            individual=True, prog_id=prog_id,
+        )
         self.app.log_line(Kind.INFO, f"{entry.display_name}: rezolv programul {prog_id}...")
         self.tab.refresh_row(entry.key)
         return True
@@ -269,7 +276,50 @@ class TvTunDriver:
             if not slot.future.done():
                 slot.future.cancel()
             del self.slots[key]
-            self._scan_finished(key, slot)
+            if slot.individual:
+                self._resolve_finished(key, slot)
+            else:
+                self._scan_finished(key, slot)
+
+    def _resolve_finished(self, key: str, slot: ScanSlot) -> None:
+        """Procesează rezultatul unei rezoluții individuale VOD.
+
+        Nu apelează `entry.apply_scan()`, `entry.apply_check()`,
+        `Monitor.on_check()` sau `Monitor.on_capture_result()`.
+        Rezultatul este raportat intern; store-ul nu este modificat.
+        """
+        entry = self.store.get(key)
+        if entry is None:
+            return
+
+        if slot.future.cancelled():
+            self.app.log_line(Kind.INFO, f"{entry.display_name}: rezoluția {slot.prog_id} a fost anulată.")
+            return
+
+        try:
+            result = slot.future.result(timeout=0)
+        except (Exception, asyncio.CancelledError) as exc:
+            self.app.log_line(Kind.WARNING, f"{entry.display_name}: eroare la rezoluția {slot.prog_id}: {exc}")
+            return
+
+        reason = result.get("reason") or ""
+        vod_list = result.get("vod") or []
+        vod_entry = next(
+            (v for v in vod_list if str(v.get("prog_id", "")).strip() == slot.prog_id),
+            None,
+        )
+        stream_url = (vod_entry or {}).get("stream_url", "")
+        referer = (vod_entry or {}).get("referer", "")
+        title = (vod_entry or {}).get("title", "")
+
+        success = bool(stream_url)
+        label = "reușită" if success else "eșuată"
+        detail = f"stream={stream_url or '(gol)'}" if not success else "ok"
+        self.app.log_line(
+            Kind.INFO if success else Kind.WARNING,
+            f"{entry.display_name}: rezoluție individuală {slot.prog_id} -> {label} ({detail}).",
+        )
+        self.tab.refresh_row(key)
 
     def _scan_finished(self, key: str, slot: ScanSlot) -> None:
         entry = self.store.get(key)
