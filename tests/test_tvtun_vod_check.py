@@ -295,8 +295,11 @@ def _make_driver_with_browser():
     driver.checking = set()
     driver.dirty = False
     driver._results = _make_results()
+    driver._resolve_results = _make_results()
     driver.monitor = Monitor(lambda: MonitorPolicy(interval_min=60))
     driver.slots = {}
+    driver.manual_queue = []
+    driver._next_manual_start = 0.0
     return driver, browser
 
 
@@ -408,10 +411,11 @@ def test_resolve_single_vod_does_not_affect_manual_or_scheduled_scans():
     assert ("a", ("3",)) not in driver.manual_queue
 
 
-# ---------- FAZA 3C: rutarea rezultatului individual prin _resolve_finished ----------
+# ---------- FAZA 3C.1: rutarea rezultatului individual prin _resolve_results ----------
 
 def _run_resolve_finished(driver, e, prog_id, vod_result, future_state="done"):
-    """Alimentează slotul driverului cu un rezultat și rulează _resolve_finished."""
+    """Alimentează slotul driverului cu un rezultat și rulează _resolve_finished.
+    Întoarce VodResolveResult-urile publicate în coada `_resolve_results`."""
     from concurrent.futures import Future
     import tvtester.ui.tvtun_driver as td
 
@@ -425,6 +429,308 @@ def _run_resolve_finished(driver, e, prog_id, vod_result, future_state="done"):
     elif future_state == "exception":
         fut.set_exception(RuntimeError("eroare simulată"))
     driver._resolve_finished(e.key, driver.slots.pop(e.key))
+    # colectează rezultatele publicate
+    outcomes = []
+    while not driver._resolve_results.empty():
+        outcomes.append(driver._resolve_results.get_nowait())
+    return outcomes
+
+
+def test_resolve_result_contains_entry_key_and_prog_id():
+    """Rezultatul conține entry_key și prog_id corecte (test 1, 2)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="canal-b", url="https://tvtun.com/canal/?url=b", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "5", "title": "F5", "stream_url": "http://cdn/5.m3u8", "referer": "R5"}]}
+    outcomes = _run_resolve_finished(driver, e, "5", vod)
+    assert len(outcomes) == 1
+    r = outcomes[0]
+    assert r.entry_key == "canal-b"
+    assert r.prog_id == "5"
+
+
+def test_resolve_result_transmits_stream_url_referer_title():
+    """stream_url, referer și title sunt transmise mai departe (test 3, 4, 5)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "7", "title": "Filmul", "stream_url": "http://cdn/7.m3u8", "referer": "R7"}]}
+    outcomes = _run_resolve_finished(driver, e, "7", vod)
+    r = outcomes[0]
+    assert r.stream_url == "http://cdn/7.m3u8"
+    assert r.referer == "R7"
+    assert r.title == "Filmul"
+    assert r.success is True
+
+
+def test_resolve_result_selects_exactly_requested_prog_id():
+    """Dintr-o listă cu mai multe VOD-uri, se selectează exclusiv ID-ul solicitat (test 6, 7)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD", "vod": [
+        {"prog_id": "1", "title": "F1", "stream_url": "http://cdn/1.m3u8", "referer": "R1"},
+        {"prog_id": "2", "title": "F2", "stream_url": "http://cdn/2.m3u8", "referer": "R2"},
+    ]}
+    outcomes = _run_resolve_finished(driver, e, "2", vod)
+    r = outcomes[0]
+    assert r.prog_id == "2"
+    assert r.stream_url == "http://cdn/2.m3u8", "URL-ul e cel al programului 2, nu al 1"
+    assert r.success is True
+
+
+def test_resolve_result_missing_prog_id_is_failure():
+    """Programul solicitat lipsit din listă -> eșec (test 8)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "9", "title": "F9", "stream_url": "http://cdn/9.m3u8", "referer": "R9"}]}
+    outcomes = _run_resolve_finished(driver, e, "1", vod)
+    assert outcomes[0].success is False
+    assert outcomes[0].stream_url == ""
+
+
+def test_resolve_result_empty_url_is_failure():
+    """URL gol -> eșec (test 9)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "", "referer": ""}]}
+    outcomes = _run_resolve_finished(driver, e, "1", vod)
+    assert outcomes[0].success is False
+
+
+def test_resolve_result_future_exception_is_controlled_failure():
+    """Excepția Future -> rezultat de eșec, fără blocarea driverului (test 10)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    outcomes = _run_resolve_finished(driver, e, "1", None, future_state="exception")
+    assert len(outcomes) == 1
+    assert outcomes[0].success is False
+    assert "eroare" in outcomes[0].reason
+    # slotul a fost eliberat
+    assert driver.slots == {}
+
+
+def test_resolve_result_consumable_by_internal_consumer():
+    """Rezultatul poate fi preluat de un consumator intern prin coadă (test 11)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "4", "title": "F4", "stream_url": "http://cdn/4.m3u8", "referer": "R4"}]}
+    # _run_resolve_finished colectează rezultatele publicate; consumatorul le primește
+    outcomes = _run_resolve_finished(driver, e, "4", vod)
+    assert len(outcomes) == 1
+    assert outcomes[0].success is True and outcomes[0].stream_url == "http://cdn/4.m3u8"
+
+
+def test_resolve_does_not_modify_tv_tun_item_fields():
+    """Rezoluția nu modifică niciun câmp din TvTunItem (test 13)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    item = TvTunItem(prog_id="1", title="F1", stream_url="http://old/1.m3u8", referer="ROld",
+                     resolved_at="2026-01-01T00:00:00", status="ok", attempts=1)
+    e.items = [item]
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://new/1.m3u8", "referer": "RNew"}]}
+    _run_resolve_finished(driver, e, "1", vod)
+    # itemul rămâne neschimbat — URL-ul nou NU e scris în store
+    assert item.stream_url == "http://old/1.m3u8"
+    assert item.referer == "ROld"
+    assert item.resolved_at == "2026-01-01T00:00:00"
+    assert item.status == "ok"
+    assert item.attempts == 1
+
+
+def test_resolve_does_not_call_apply_scan_or_check_or_monitor():
+    """Rezoluția individuală nu apasă apply_scan/apply_check/Monitor (test 15-18)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    e.apply_scan = mock.Mock()
+    e.apply_check = mock.Mock()
+    driver.monitor.on_check = mock.Mock()
+    driver.monitor.on_capture_result = mock.Mock()
+    driver.store.get = mock.Mock(return_value=e)
+    vod = {"reason": "", "mode": "VOD",
+           "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn/1.m3u8", "referer": "R1"}]}
+    _run_resolve_finished(driver, e, "1", vod)
+    e.apply_scan.assert_not_called()
+    e.apply_check.assert_not_called()
+    driver.monitor.on_check.assert_not_called()
+    driver.monitor.on_capture_result.assert_not_called()
+
+
+# ---------- FAZA 3C.1: anulare și concurență ----------
+
+def _seed_individual_slot(driver, e, prog_id, future_state="pending"):
+    """Pune un slot individual în driver.slots cu o Future în starea cerută."""
+    from concurrent.futures import Future
+    import tvtester.ui.tvtun_driver as td
+    fut = Future()
+    if future_state == "done":
+        fut.set_result({"reason": "", "mode": "VOD",
+                        "vod": [{"prog_id": prog_id, "title": "F", "stream_url": "http://cdn/x.m3u8", "referer": "R"}]})
+    elif future_state == "cancelled":
+        fut.cancel()
+    slot = td.ScanSlot(fut, time.monotonic(), manual=False, timeout=60.0,
+                       individual=True, prog_id=prog_id)
+    driver.slots[e.key] = slot
+    return slot
+
+
+def test_cancel_scheduled_does_not_cancel_individual():
+    """cancel_scheduled() nu anulează o rezoluție individuală (test 19)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    slot = _seed_individual_slot(driver, e, "1", future_state="pending")
+    driver.monitor.abort_capture = mock.Mock()
+    driver.cancel_scheduled()
+    assert "a" in driver.slots, "slotul individual nu e anulat de cancel_scheduled"
+    assert not slot.future.cancelled()
+    driver.monitor.abort_capture.assert_not_called()
+
+
+def test_cancel_scheduled_does_not_call_abort_capture_for_individual():
+    """cancel_scheduled() nu apelează Monitor.abort_capture() pentru un slot individual (test 20)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    _seed_individual_slot(driver, e, "1")
+    driver.monitor.abort_capture = mock.Mock()
+    driver.cancel_scheduled()
+    driver.monitor.abort_capture.assert_not_called()
+
+
+def test_cancel_all_cancels_individual_without_abort_capture():
+    """cancel_all() anulează rezoluția individuală fără Monitor.abort_capture() (test 21)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    slot = _seed_individual_slot(driver, e, "1")
+    driver.monitor.abort_capture = mock.Mock()
+    driver.cancel_all()
+    assert "a" not in driver.slots, "slotul e eliberat"
+    assert slot.future.cancelled(), "Future-ul e anulat"
+    driver.monitor.abort_capture.assert_not_called(), "Monitor nu e apăs pentru individual"
+
+
+def test_forget_cancels_individual_without_affecting_other_channels():
+    """forget() anulează slotul individual fără a afecta monitorul altui canal (test 22)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    other = TvTunEntry(key="b", url="https://tvtun.com/canal/?url=b", mode="VOD")
+    driver.store.get = mock.Mock(side_effect=lambda k: e if k == "a" else other)
+    _seed_individual_slot(driver, e, "1")
+    driver.monitor.abort_capture = mock.Mock()
+    driver.forget("a")
+    assert "a" not in driver.slots
+    driver.monitor.abort_capture.assert_not_called()
+
+
+def test_after_cancel_slot_is_freed_and_new_capture_can_start():
+    """După anulare, slotul e eliberat și o captură nouă poate porni (test 23)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    slot = _seed_individual_slot(driver, e, "1")
+    slot.future.cancel()
+    driver.slots.pop("a")
+    # slotul e gol -> o nouă rezoluție poate porni
+    assert driver._resolve_single_vod(e, "2") is True
+
+
+def test_cancelled_future_result_not_published():
+    """Un rezultat întârziat dintr-o operație anulată nu e publicat ca valid (test 24)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    _run_resolve_finished(driver, e, "1", None, future_state="cancelled")
+    assert driver._resolve_results.empty(), "nimic publicat pentru operația anulată"
+
+
+def test_manual_capture_cannot_run_simultaneously_with_individual():
+    """O captură manuală nu poate porni simultan cu una individuală (test 25)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    assert driver._resolve_single_vod(e, "1") is True
+    # coada manuală nu e procesată cât timp există un slot
+    driver.manual_queue = [("a", ("5",))]
+    driver._start_manual()
+    assert "a" in driver.slots and driver.slots["a"].individual, "slotul rămâne individual"
+    assert not driver.slots["a"].manual, "captura manuală nu a pornit"
+
+
+def test_scheduled_capture_cannot_run_simultaneously_with_individual():
+    """O captură programată nu poate porni simultan cu una individuală (test 26)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    assert driver._resolve_single_vod(e, "1") is True
+    driver.monitor.pick_refresh = mock.Mock(return_value="a")
+    driver._schedule_scans()
+    assert "a" in driver.slots and driver.slots["a"].individual, "slotul rămâne individual"
+
+
+def test_after_individual_resolution_normal_scans_can_continue():
+    """După terminarea rezoluției individuale, scanările normale pot continua (test 27)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    assert driver._resolve_single_vod(e, "1") is True
+    slot = driver.slots["a"]
+    # terminăm slotul (Future finalizat) -> eliberat
+    from concurrent.futures import Future
+    slot.future.set_result({"reason": "", "mode": "VOD",
+                            "vod": [{"prog_id": "1", "title": "F1", "stream_url": "http://cdn/1.m3u8", "referer": "R1"}]})
+    driver._harvest()
+    assert "a" not in driver.slots, "slotul a fost eliberat de _harvest"
+    # acum o scanare manuală poate porni
+    driver.manual_queue = [("a", ())]
+    driver._start_manual()
+    assert "a" in driver.slots and driver.slots["a"].manual, "scanarea manuală a pornit"
+
+
+# ---------- Regresie: fluxul normal de scanare rămâne intact ----------
+
+def test_normal_scan_still_calls_scan_finished_and_apply_scan():
+    """Fluxul normal de scanare continuă să apeleze _scan_finished -> apply_scan (test 28, 29)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    e.apply_scan = mock.Mock()
+    driver.store.get = mock.Mock(return_value=e)
+    import tvtester.ui.tvtun_driver as td
+    from concurrent.futures import Future
+    fut = Future()
+    fut.set_result({"reason": "", "mode": "VOD", "vod": [
+        {"prog_id": "1", "title": "F1", "stream_url": "http://cdn/1.m3u8", "referer": "R1"}]})
+    # slot normal (individual=False) -> merge la _scan_finished
+    driver.slots["a"] = td.ScanSlot(fut, time.monotonic(), manual=False, timeout=60.0)
+    driver._harvest()
+    e.apply_scan.assert_called_once(), "scanarea normală apasă apply_scan"
+    assert "a" not in driver.slots
+
+
+def test_normal_scan_uses_resolve_ids_and_resolve_first():
+    """Parametrii normali resolve_ids și resolve_first rămân funcționali (test 30)."""
+    driver, browser = _make_driver_with_browser()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", resolve_first=3, mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+    # scanare programată normală (manual=False, individual=False)
+    driver.monitor.pick_refresh = mock.Mock(return_value="a")
+    driver._schedule_scans()
+    assert "a" in driver.slots
+    call = browser.calls[0]
+    assert call["first"] == 3, "resolve_first=entry.resolve_first la scanarea normală"
+    assert call["ids"] == (), "fără resolve_ids explicite la scanarea programată"
 
 
 def test_resolve_finished_extracts_requested_prog_id_from_list():

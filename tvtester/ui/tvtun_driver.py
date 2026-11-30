@@ -20,12 +20,30 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
+from dataclasses import dataclass
+
 from ..catalog.entries import ST_DEAD, ST_OK
 from ..catalog.monitor import Monitor, format_wait, policy_from_settings, seconds_until, _iso
 from ..catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry
 from ..models import Kind
 from ..recheck import CheckResult, check_stream
 from .monitor_driver import CaptureSlot
+
+
+@dataclass(frozen=True)
+class VodResolveResult:
+    """Rezultatul unei rezoluții individuale VOD, transmis intern către un consumator
+    (în această fază: log + coadă; în faza următoare: verificare HTTP + salvarea URL-ului).
+
+    Nu conține modificări de store — doar valorile extrase din pagina browserului.
+    """
+    entry_key: str
+    prog_id: str
+    title: str = ""
+    stream_url: str = ""
+    referer: str = ""
+    success: bool = False
+    reason: str = ""
 
 if TYPE_CHECKING:
     from .tabs.tvtun import TvTunTab
@@ -65,6 +83,7 @@ class TvTunDriver:
         self.manual_queue: list[tuple[str, tuple[str, ...]]] = []
         self.dirty = False
         self._results: "queue.Queue[tuple[str, str | None, CheckResult]]" = queue.Queue()
+        self._resolve_results: "queue.Queue[VodResolveResult]" = queue.Queue()
         self._next_manual_start = 0.0
         self._after_id = None
         self._last_save = time.monotonic()
@@ -106,12 +125,16 @@ class TvTunDriver:
         self.tab.refresh_all_rows()
 
     def cancel_scheduled(self) -> None:
+        """Anulează doar capturile programate obișnuite (manual=False, individual=False).
+        Rezoluțiile individuale nu sunt capturi programate — nu le anulează și nu
+        apasă `Monitor.abort_capture()` pentru ele."""
         for key, slot in list(self.slots.items()):
-            if not slot.manual:
-                slot.future.cancel()
-                self.monitor.abort_capture(key, self.store.get(key))
-                del self.slots[key]
-                self.dirty = True
+            if slot.manual or slot.individual:
+                continue
+            slot.future.cancel()
+            self.monitor.abort_capture(key, self.store.get(key))
+            del self.slots[key]
+            self.dirty = True
 
     def forget(self, key: str) -> None:
         """Canalul a fost șters: scoate-l din coadă și oprește scanarea lui (tabul se închide)."""
@@ -119,15 +142,19 @@ class TvTunDriver:
         slot = self.slots.pop(key, None)
         if slot is not None:
             slot.future.cancel()
-        self.monitor.abort_capture(key)
+            # doar capturile programate obișnuite apasă Monitor.abort_capture
+            if not slot.individual and not slot.manual:
+                self.monitor.abort_capture(key)
         self.checking.discard(key)
 
     def cancel_all(self) -> None:
-        """Oprește tot ce rulează (tab-urile se închid) și golește coada manuală."""
+        """Oprește tot ce rulează (tab-urile se închid) și golește coada manuală.
+        Rezoluțiile individuale sunt anulate FĂRĂ `Monitor.abort_capture()`."""
         self.manual_queue.clear()
         for key, slot in list(self.slots.items()):
             slot.future.cancel()
-            if not slot.manual:
+            # doar capturile programate obișnuite apasă Monitor
+            if not slot.manual and not slot.individual:
                 self.monitor.abort_capture(key, self.store.get(key))
             self.dirty = True
         self.slots.clear()
@@ -286,24 +313,31 @@ class TvTunDriver:
 
         Nu apelează `entry.apply_scan()`, `entry.apply_check()`,
         `Monitor.on_check()` sau `Monitor.on_capture_result()`.
-        Rezultatul este raportat intern; store-ul nu este modificat.
+        Rezultatul este transmis printr-o coadă internă (`_resolve_results`);
+        store-ul nu este modificat.
         """
         entry = self.store.get(key)
-        if entry is None:
-            return
+        name = entry.display_name if entry else key
 
+        # Anulare: operația a fost oprită — nu publică niciun rezultat
         if slot.future.cancelled():
-            self.app.log_line(Kind.INFO, f"{entry.display_name}: rezoluția {slot.prog_id} a fost anulată.")
+            self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} a fost anulată.")
             return
 
         try:
             result = slot.future.result(timeout=0)
         except (Exception, asyncio.CancelledError) as exc:
-            self.app.log_line(Kind.WARNING, f"{entry.display_name}: eroare la rezoluția {slot.prog_id}: {exc}")
+            self.app.log_line(Kind.WARNING, f"{name}: eroare la rezoluția {slot.prog_id}: {exc}")
+            self._resolve_results.put(VodResolveResult(
+                entry_key=key, prog_id=slot.prog_id,
+                success=False, reason=f"eroare: {exc}",
+            ))
+            self.tab.refresh_row(key)
             return
 
         reason = result.get("reason") or ""
         vod_list = result.get("vod") or []
+        # selectează EXCLUSIV elementul cu prog_id-ul solicitat (nu acceptă URL-uri de la alți programe)
         vod_entry = next(
             (v for v in vod_list if str(v.get("prog_id", "")).strip() == slot.prog_id),
             None,
@@ -313,11 +347,24 @@ class TvTunDriver:
         title = (vod_entry or {}).get("title", "")
 
         success = bool(stream_url)
-        label = "reușită" if success else "eșuată"
-        detail = f"stream={stream_url or '(gol)'}" if not success else "ok"
+        if not success:
+            if vod_entry is None:
+                reason = f"programul {slot.prog_id} lipsește din lista returnată"
+            elif not stream_url:
+                reason = "URL gol pentru programul solicitat"
+            if reason and not reason.lower().startswith(("anti-bot", "eroare")):
+                reason = reason or result.get("reason") or "rezoluție eșuată"
+
+        outcome = VodResolveResult(
+            entry_key=key, prog_id=slot.prog_id,
+            title=title, stream_url=stream_url, referer=referer,
+            success=success, reason=reason if not success else "",
+        )
+        self._resolve_results.put(outcome)
         self.app.log_line(
             Kind.INFO if success else Kind.WARNING,
-            f"{entry.display_name}: rezoluție individuală {slot.prog_id} -> {label} ({detail}).",
+            f"{name}: rezoluție individuală {slot.prog_id} -> "
+            f"{'reușită' if success else f'eșuată ({outcome.reason})'}.",
         )
         self.tab.refresh_row(key)
 
@@ -556,7 +603,10 @@ class TvTunDriver:
 
     def row_status(self, entry: TvTunEntry) -> str:
         if entry.key in self.slots:
-            return "scanez acum…" if self.slots[entry.key].manual else f"scanare {entry.attempts}/{self.monitor.policy.max_attempts}…"
+            slot = self.slots[entry.key]
+            if slot.individual:
+                return f"rezolv programul {slot.prog_id}…"
+            return "scanez acum…" if slot.manual else f"scanare {entry.attempts}/{self.monitor.policy.max_attempts}…"
         if any(key == entry.key for key, _ids in self.manual_queue):
             return "în coadă"
         if not self.enabled:
