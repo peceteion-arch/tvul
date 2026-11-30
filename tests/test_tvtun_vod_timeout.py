@@ -33,8 +33,10 @@ def _make_driver():
     driver.store.apply_scan = mock.Mock()
     driver.store.apply_item_check = mock.Mock()
     driver.slots = {}
+    driver._results = Queue()
     driver._resolve_results = Queue()
     driver.dirty = False
+    driver.checking = set()
     return driver
 
 def test_relansare_resoluta_dupa_timeout():

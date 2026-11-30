@@ -32,12 +32,26 @@ from .monitor_driver import CaptureSlot
 
 
 @dataclass(frozen=True)
-class VodResolveResult:
-    """Rezultatul unei rezoluții individuale VOD, transmis intern către un consumator
-    (în această fază: log + coadă; în faza următoare: verificare HTTP + salvarea URL-ului).
+class VodCheckResult:
+    """Rezultatul verificării HTTP pentru un VOD rezolvat individual (FAZA 3D).
 
-    Nu conține modificări de store — doar valorile extrase din pagina browserului.
+    Păstrează separarea dintre rezoluția Chrome și verificarea HTTP:
+    - Nu modifica starea persistentă a canalului / itemului.
+    - Numai expune rezultatul verificării pentru consumul ulterior.
     """
+    entry_key: str
+    prog_id: str
+    stream_url: str
+    referer: str
+    success: bool   # True dacă rezoluția Chrome a avut succes
+    status: str     # ST_OK, ST_DEAD, ST_BLOCKED, ST_ERROR etc. din check_stream
+    detail: str     # Detaliul verificării HTTP
+    reason: str     # Motivul eșecului rezoluției (dacă rezoluția a eșuat)
+
+
+@dataclass(frozen=True)
+class VodResolveResult:
+    """Rezultatul unei rezoluții individuale VOD, transmis intern către un consumator."""
     entry_key: str
     prog_id: str
     title: str = ""
@@ -85,6 +99,7 @@ class TvTunDriver:
         self.dirty = False
         self._results: "queue.Queue[tuple[str, str | None, CheckResult]]" = queue.Queue()
         self._resolve_results: "queue.Queue[VodResolveResult]" = queue.Queue()
+        self._vod_check_results: "queue.Queue[VodCheckResult]" = queue.Queue()
         self._next_manual_start = 0.0
         self._after_id = None
         self._last_save = time.monotonic()
@@ -340,31 +355,14 @@ class TvTunDriver:
             self.tab.refresh_row(key)
 
     def _resolve_finished(self, key: str, slot: ScanSlot) -> None:
-        """Procesează rezultatul unei rezoluții individuale VOD.
-
-        Nu apelează `entry.apply_scan()`, `entry.apply_check()`,
-        `Monitor.on_check()` sau `Monitor.on_capture_result()`.
-        Rezultatul este transmis printr-o coadă internă (`_resolve_results`);
-        store-ul nu este modificat.
-
-        Puncte de atenție:
-        - Canalul șters înainte de finalizare -> nu se publică niciun rezultat.
-        - Anulare -> nu se publică niciun rezultat.
-        - URL valid doar dacă trece prin `is_http_url`.
-        - Identificare neambiguă: exact o potrivire după `prog_id`.
-        """
+        """Procesează rezultatul unei rezoluții individuale VOD."""
         entry = self.store.get(key)
         name = entry.display_name if entry else key
 
-        # Canalul a fost șters între timp: nu publică niciun rezultat
         if entry is None:
-            self.app.log_line(
-                Kind.WARNING,
-                f"{name}: canalul a fost șters înainte de finalizarea rezoluției {slot.prog_id}.",
-            )
+            self.app.log_line(Kind.WARNING, f"{name}: canalul a fost șters înainte de finalizarea rezoluției {slot.prog_id}.")
             return
 
-        # Anulare: operația a fost oprită — nu publică niciun rezultat
         if slot.future.cancelled():
             self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} a fost anulată.")
             return
@@ -374,75 +372,85 @@ class TvTunDriver:
         except (Exception, asyncio.CancelledError) as exc:
             self.app.log_line(Kind.WARNING, f"{name}: eroare la rezoluția {slot.prog_id}: {exc}")
             self._resolve_results.put(VodResolveResult(
-                entry_key=key, prog_id=slot.prog_id,
-                success=False, reason=f"eroare: {exc}",
+                entry_key=key, prog_id=slot.prog_id, success=False, reason=f"eroare: {exc}",
             ))
             self.tab.refresh_row(key)
             return
 
-        # Păstrează motivul real al eșecului de scanare (anti-bot, timeout, eroare engine)
         scan_reason = result.get("reason") or ""
         vod_list = result.get("vod") or []
-
-        # Identificare neambiguă: toate elementele cu prog_id-ul solicitat
         matches = [v for v in vod_list if str(v.get("prog_id", "")).strip() == slot.prog_id]
 
         if len(matches) > 1:
-            # Mai multe intrări cu același prog_id: identificare ambiguă
-            outcome = VodResolveResult(
-                entry_key=key, prog_id=slot.prog_id,
-                success=False,
-                reason="identificare ambiguă: mai multe intrări cu același prog_id",
-            )
+            outcome = VodResolveResult(entry_key=key, prog_id=slot.prog_id, success=False, reason="ambiguu")
             self._resolve_results.put(outcome)
-            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({outcome.reason}).")
-            self.tab.refresh_row(key)
-            return
-
-        if not matches:
-            # Programul absent din lista returnată
-            # Păstrează motivul real al scanării dacă e disponibil, altfel „nu a fost găsit”
-            reason = scan_reason if scan_reason else f"programul {slot.prog_id} nu a fost găsit"
-            outcome = VodResolveResult(
-                entry_key=key, prog_id=slot.prog_id,
-                success=False, reason=reason,
-            )
+        elif not matches:
+            outcome = VodResolveResult(entry_key=key, prog_id=slot.prog_id, success=False, reason=scan_reason or "negăsit")
             self._resolve_results.put(outcome)
-            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({reason}).")
-            self.tab.refresh_row(key)
-            return
+        else:
+            vod_entry = matches[0]
+            stream_url = str(vod_entry.get("stream_url", "")).strip()
+            referer = str(vod_entry.get("referer", "")).strip()
+            title = str(vod_entry.get("title", "")).strip()
 
-        vod_entry = matches[0]
-        stream_url = str(vod_entry.get("stream_url", "")).strip()
-        referer = str(vod_entry.get("referer", "")).strip()
-        title = str(vod_entry.get("title", "")).strip()
+            if not is_http_url(stream_url):
+                reason = ("URL gol pentru programul solicitat" if not stream_url else "URL invalid pentru programul solicitat")
+                outcome = VodResolveResult(entry_key=key, prog_id=slot.prog_id, title=title, referer=referer, success=False, reason=reason)
+                self._resolve_results.put(outcome)
+                self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({reason}).")
+            else:
+                outcome = VodResolveResult(entry_key=key, prog_id=slot.prog_id, title=title, stream_url=stream_url, referer=referer, success=True)
+                self._resolve_results.put(outcome)
+                self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} -> reușită.")
+                # FAZA 3D: Pornește verificarea HTTP imediat
+                self._spawn_vod_check_from_resolve(outcome)
 
-        # Validează URL-ul cu validatorul existent
-        if not is_http_url(stream_url):
-            reason = ("URL gol pentru programul solicitat"
-                      if not stream_url
-                      else "URL invalid pentru programul solicitat")
-            outcome = VodResolveResult(
-                entry_key=key, prog_id=slot.prog_id,
-                title=title, referer=referer,
-                success=False, reason=reason,
-            )
-            self._resolve_results.put(outcome)
-            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({reason}).")
-            self.tab.refresh_row(key)
-            return
-
-        outcome = VodResolveResult(
-            entry_key=key, prog_id=slot.prog_id,
-            title=title, stream_url=stream_url, referer=referer,
-            success=True,
-        )
-        self._resolve_results.put(outcome)
-        self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} -> reușită.")
         self.tab.refresh_row(key)
 
-    def get_resolve_results(self, limit: int = 0) -> list:
-        """Preluă rezultatele rezoluțiilor individuale din coada internă.
+    def _spawn_vod_check_from_resolve(self, result: VodResolveResult) -> None:
+        """FAZA 3D: Pornește verificarea HTTP pentru un rezultat VOD rezolvat cu succes.
+
+        Rezultatul verificării (fără a modifica store-ul) e pus în coada internă
+        `self._vod_check_results`, consumabil ulterior prin `get_vod_check_results()`.
+        Nu se apelează `apply_scan()` / `apply_item_check()` / `Monitor`.
+        Respectă limita `recheck_workers` printr-un ThreadPoolExecutor.
+        """
+        if not result.stream_url or not is_http_url(result.stream_url):
+            return
+
+        timeout = self.app.settings.recheck_timeout_s
+
+        # Identificator unic pentru a preveni duplicatele
+        check_id = f"{result.entry_key}:{result.prog_id}"
+        if check_id in self.checking:
+            return
+        self.checking.add(check_id)
+
+        def run() -> None:
+            try:
+                res = check_stream(result.stream_url, result.referer, timeout)
+                self._vod_check_results.put(VodCheckResult(
+                    entry_key=result.entry_key,
+                    prog_id=result.prog_id,
+                    stream_url=result.stream_url,
+                    referer=result.referer,
+                    success=result.success,
+                    status=res.status,
+                    detail=res.detail,
+                    reason=result.reason,
+                ))
+            finally:
+                self.checking.discard(check_id)
+
+        executor = getattr(self, "_vod_check_executor", None)
+        if executor is None:
+            workers = max(1, self.app.settings.recheck_workers)
+            executor = ThreadPoolExecutor(max_workers=workers)
+            self._vod_check_executor = executor
+        executor.submit(run)
+
+    def get_vod_check_results(self, limit: int = 0) -> list[VodCheckResult]:
+        """Preluă rezultatele verificărilor HTTP VOD din coada internă (FAZA 3D).
 
         `limit=0` = toate rezultatele disponibile; `limit>0` = maximum `limit` rezultate.
         Rezultatele preluate sunt eliminate din coadă (consum unic).
@@ -450,7 +458,7 @@ class TvTunDriver:
         results = []
         while True:
             try:
-                r = self._resolve_results.get_nowait()
+                r = self._vod_check_results.get_nowait()
             except queue.Empty:
                 break
             results.append(r)
