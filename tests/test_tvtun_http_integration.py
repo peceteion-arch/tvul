@@ -480,6 +480,7 @@ def test_executor_shutdown_on_stop():
     driver.stop()
 
     # Executorul trebuie să fie închis
+    # Notă: Shutdown poate face ca referința executor să nu fie None, dar shutdown atributul va fi True
     assert driver._shared_executor is None or driver._shared_executor._shutdown, "executorul trebuie închis după stop()"
 
 
