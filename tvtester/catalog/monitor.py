@@ -34,6 +34,7 @@ from typing import Callable, Iterable, Protocol
 from .quiet import QuietHours
 from .entries import (RECHECK_DEFAULT, RECHECK_MAX_MIN, RECHECK_OFF, ST_ERROR, ST_OK,
                       CatalogEntry, StreamRecord)
+from typing import Any
 
 MIN_INTERVAL_S = 30.0
 NETWORK_ERRORS_BEFORE_DEAD = 3
@@ -179,7 +180,52 @@ class Monitor:
         record.refresh_due = ""
         self.schedule_regular(record, entry)
 
-    # ---------- verificări HTTP datorate ----------
+    def due_vod_items(
+        self,
+        entries: Iterable[CatalogEntry],
+        streams: _Streams,
+        exclude: Iterable[str] = (),
+        limit: int = 25,
+    ) -> list[tuple[str, Any]]:
+        """Returnează itemuri VOD datorate (entry_key, item). Exclude canale în `inflight`."""
+        if self.is_quiet():
+            return []
+        now = self.clock()
+        # `inflight` conține doar entry_key (pentru canale LIVE).
+        # Pentru VOD, trebuie să evităm canalele LIVE în curs.
+        skip = set(exclude) | self.inflight
+        due: list[tuple[float, str, Any]] = []
+
+        for entry in entries:
+            if not entry.enabled or entry.key in skip:
+                continue
+
+            # entry.items conține TvTunItem-urile VOD.
+            # Verificăm dacă e VOD și are iteme.
+            # (Presupunem că entry este TvTunEntry sau compatibil)
+            items = getattr(entry, "items", [])
+            if not items:
+                continue
+
+            interval = self.interval_s(entry)
+            if interval is None:
+                continue
+
+            for item in items:
+                if not item.stream_url:
+                    continue
+
+                due_at = _ts(item.next_check)
+                if due_at is None:
+                    # Scatter first checks
+                    due_at = now + self.rng.uniform(0, min(interval, 600.0))
+                    item.next_check = _iso(due_at)
+
+                if due_at <= now:
+                    due.append((due_at, entry.key, item))
+
+        due.sort()
+        return [(key, item) for _due, key, item in due[:limit]]
 
     def due_checks(
         self,

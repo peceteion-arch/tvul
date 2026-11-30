@@ -142,10 +142,21 @@ class TvTunEntry:
     # --- operații ---
 
     def apply_check(self, status: str, detail: str = "") -> None:
+        """Aplică rezultatul unei verificări HTTP pentru canalul LIVE."""
         stamp = now_iso()
         self.status, self.detail, self.last_check = status, detail, stamp
         if status == ST_OK:
             self.last_ok = stamp
+
+    def apply_item_check(self, prog_id: str, status: str, detail: str = "") -> None:
+        """Aplică rezultatul unei verificări HTTP pentru un item VOD."""
+        for item in self.items:
+            if item.prog_id == prog_id:
+                stamp = now_iso()
+                item.status, item.detail, item.last_check = status, detail, stamp
+                if status == ST_OK:
+                    item.last_ok = stamp
+                break
 
     def apply_scan(self, result: dict, stamp: str | None = None) -> None:
         """Încorporează rezultatul unei scanări. Streamurile VOD rezolvate înainte se păstrează

@@ -1,0 +1,139 @@
+# FAZA 2 — TvTun VOD: verificare HTTP individuală
+
+Lucrează în repository-ul existent. Citește mai întâi `prompt1.txt` și codul actual din Git. Nu presupune că implementarea este identică cu o versiune anterioară.
+
+## OBIECTIV
+
+Implementăm verificarea HTTP independentă pentru fiecare stream VOD deja rezolvat.
+
+Un canal TvTun poate avea mai multe programe:
+
+- Film A — stream OK
+- Film B — stream DEAD
+- Film C — stream OK
+
+Verificarea unui film nu trebuie să modifice starea celorlalte filme și nici starea LIVE a canalului.
+
+## 1. Analiză obligatorie înainte de modificări
+
+Inspectează:
+
+- `tvtester/catalog/tvtun_store.py`
+- `tvtester/catalog/monitor.py`
+- `tvtester/ui/tvtun_driver.py`
+- `tvtester/recheck.py`
+- testele existente pentru TvTun și monitorizare.
+
+Urmărește exact cum sunt programate verificările LIVE, cum sunt executate verificările HTTP și cum sunt preluate rezultatele în thread-ul UI.
+
+Nu modifica nimic până nu înțelegi fluxul existent.
+
+## 2. Comportamentul dorit în această fază
+
+Pentru fiecare `TvTunItem` care are `stream_url`:
+
+1. Verificarea se face prin funcția existentă `check_stream()`.
+2. Se transmite obligatoriu `item.stream_url`.
+3. Se transmite `item.referer`, nu refererul paginii canalului.
+4. Rezultatul se salvează exclusiv pe acel `TvTunItem`:
+   - `status`
+   - `detail`
+   - `last_check`
+   - `last_ok`
+5. `last_ok` se actualizează numai când verificarea este `ST_OK`.
+6. `resolved_at` rămâne momentul capturării URL-ului. Nu îl folosi drept moment al verificării HTTP.
+7. `next_check` se programează individual pentru fiecare item.
+8. Intervalul de verificare se preia din intervalul existent al canalului TvTun (`recheck_min`), respectând setarea de monitorizare automată TvTun.
+
+Nu verifica itemurile fără `stream_url`.
+
+Nu executa aceeași verificare de două ori simultan pentru același `prog_id` din același canal.
+
+Verificările HTTP pot rula în paralel, folosind mecanismul existent și limitele de workers din setări.
+
+## 3. Separarea stărilor
+
+Este obligatoriu ca:
+
+- verificarea unui VOD să nu modifice `TvTunEntry.status`;
+- verificarea unui VOD să nu modifice `TvTunEntry.attempts`;
+- verificarea unui VOD să nu modifice `TvTunEntry.refresh_due`;
+- verificarea unui VOD să nu afecteze alt `TvTunItem`;
+- verificarea LIVE să funcționeze exact ca înainte.
+
+Nu elimina și nu schimba verificarea periodică existentă a paginii TvTun.
+
+Nu modifica logica de scanare a listei VOD.
+
+## 4. Limitele acestei faze
+
+Această fază implementează DOAR verificarea HTTP și salvarea rezultatului.
+
+NU implementa încă:
+
+- capturarea unui stream nou prin Chrome;
+- reîmprospătarea automată a unui VOD defect;
+- retry-uri pentru capturile VOD;
+- backoff sau giveup individual;
+- modificări de UI;
+- modificări în `settings.py`;
+- modificări în `tvtun.py`;
+- modificări în mecanismul LIVE;
+- modificări generale în `Monitor`.
+
+Nu introduce un al doilea sistem de verificare HTTP. Refolosește `check_stream()`.
+
+Nu introduce thread-uri Chrome suplimentare și nu modifica mecanismul existent de captură.
+
+## 5. Persistență
+
+Rezultatul fiecărei verificări trebuie să rămână asociat aceluiași `prog_id` și să fie salvat în `tvtun.json` prin mecanismul existent de persistență.
+
+Dacă aplicația se închide și pornește din nou, starea individuală a fiecărui VOD trebuie să fie păstrată.
+
+## 6. Teste obligatorii
+
+Adaugă teste pentru:
+
+1. Două VOD-uri din același canal pot avea rezultate diferite.
+2. Verificarea unui VOD nu modifică starea altui VOD.
+3. Verificarea VOD nu modifică starea `TvTunEntry`.
+4. `check_stream()` primește URL-ul și refererul corecte ale itemului.
+5. `last_check` se actualizează după verificare.
+6. `last_ok` se actualizează numai pentru `ST_OK`.
+7. `resolved_at` nu este suprascris de verificarea HTTP.
+8. Un item fără `stream_url` nu este verificat.
+9. Nu se pornesc verificări duplicate simultane pentru același item.
+10. Starea individuală supraviețuiește unei salvări și reîncărcări JSON.
+
+Folosește mock-uri pentru verificările HTTP. Testele nu trebuie să depindă de TvTun sau de CDN-uri reale.
+
+Rulează testele relevante, apoi întreaga suită.
+
+## 7. Control strict al modificărilor
+
+Modifică numai fișierele strict necesare pentru acest obiectiv.
+
+Dacă identifici că este necesară modificarea unui alt mecanism existent sau că arhitectura actuală nu permite implementarea fără riscuri, OPREȘTE-TE și explică problema înainte de a modifica acel mecanism.
+
+Nu face refactorizări generale.
+
+Nu modifica funcționalități Canale TV.
+
+Nu modifica UI.
+
+Nu continua la faza următoare.
+
+## 8. Raport final
+
+Prezintă:
+
+- fișierele modificate;
+- funcțiile și clasele modificate;
+- fluxul efectiv al verificării VOD;
+- modul în care este izolată starea fiecărui `prog_id`;
+- testele adăugate;
+- rezultatul testelor;
+- eventualele probleme rămase.
+
+Nu declara funcționalități implementate dacă nu sunt efectiv testate.

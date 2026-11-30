@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from ..catalog.entries import ST_DEAD, ST_OK
-from ..catalog.monitor import Monitor, format_wait, policy_from_settings, seconds_until
+from ..catalog.monitor import Monitor, format_wait, policy_from_settings, seconds_until, _iso
 from ..catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry
 from ..models import Kind
 from ..recheck import CheckResult, check_stream
@@ -58,10 +58,10 @@ class TvTunDriver:
             quiet_fn=self.app.quiet_hours,
         )
         self.slots: dict[str, ScanSlot] = {}
-        self.checking: set[str] = set()
+        self.checking: set[str | tuple[str, str]] = set()
         self.manual_queue: list[tuple[str, tuple[str, ...]]] = []
         self.dirty = False
-        self._results: "queue.Queue[tuple[str, CheckResult]]" = queue.Queue()
+        self._results: "queue.Queue[tuple[str, str | None, CheckResult]]" = queue.Queue()
         self._next_manual_start = 0.0
         self._after_id = None
         self._last_save = time.monotonic()
@@ -327,7 +327,12 @@ class TvTunDriver:
 
     def _schedule_checks(self) -> None:
         busy = self.checking | {key for key, _ids in self.manual_queue} | set(self.slots)
+
+        # LIVE checks
         due = self.monitor.due_checks(self.store.entries, self.store, exclude=busy, limit=MAX_CHECKS_PER_TICK)
+
+        # VOD checks
+        vod_due = self.monitor.due_vod_items(self.store.entries, self.store, exclude=busy, limit=MAX_CHECKS_PER_TICK)
 
         live: list[TvTunEntry] = []
         for key in due:
@@ -337,14 +342,28 @@ class TvTunDriver:
             if entry.mode == MODE_LIVE and entry.live_url:
                 live.append(entry)
             else:
-                # VOD / nescanat: «verificarea» e chiar scanarea. O tratăm ca pe o avarie, ca să
-                # primească aceleași reîncercări (3 la 1-2 min), pauze și protecții anti-bot.
                 self.monitor.on_check(entry, entry, ST_DEAD)
                 self.dirty = True
         self._spawn_checks(live)
 
+        # VOD processing
+        for key, item in vod_due:
+            # Mark in-flight as (key, prog_id)
+            self.checking.add(f"{key}:{item.prog_id}")
+            self._spawn_vod_check(key, item)
+
     def _spawn_check(self, entry: TvTunEntry) -> None:
         self._spawn_checks([entry])
+
+    def _spawn_vod_check(self, key: str, item) -> None:
+        timeout = self.app.settings.recheck_timeout_s
+        results = self._results
+
+        def run() -> None:
+            result = check_stream(item.stream_url, item.referer, timeout)
+            results.put((key, item.prog_id, result))
+
+        threading.Thread(target=run, name="tvtun-vod-check", daemon=True).start()
 
     def _spawn_checks(self, entries: list[TvTunEntry]) -> None:
         items = [(e.key, e.live_url, e.live_referer) for e in entries
@@ -356,9 +375,9 @@ class TvTunDriver:
         workers = self.app.settings.recheck_workers
         results = self._results
 
-        def one(item: tuple[str, str, str]) -> tuple[str, CheckResult]:
+        def one(item: tuple[str, str, str]) -> tuple[str, str | None, CheckResult]:
             key, url, referer = item
-            return key, check_stream(url, referer, timeout)
+            return key, None, check_stream(url, referer, timeout)
 
         def run() -> None:
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -370,12 +389,32 @@ class TvTunDriver:
     def _drain_checks(self) -> None:
         while True:
             try:
-                key, result = self._results.get_nowait()
+                key, prog_id, result = self._results.get_nowait()
             except queue.Empty:
                 return
-            self._check_finished(key, result)
+            self._check_finished(key, prog_id, result)
 
-    def _check_finished(self, key: str, result: CheckResult) -> None:
+    def _check_finished(self, key: str, prog_id: str | None, result: CheckResult) -> None:
+        # VOD check
+        if prog_id is not None:
+            entry = self.store.get(key)
+            if entry is None:
+                self.checking.discard(f"{key}:{prog_id}")
+                return
+            entry.apply_item_check(prog_id, result.status, result.detail)
+            self.checking.discard(f"{key}:{prog_id}")
+            # Schedule next check for the item
+            interval = self.monitor.interval_s(entry)
+            if interval is not None:
+                item = next((i for i in entry.items if i.prog_id == prog_id), None)
+                if item:
+                    next_ts = self.monitor.clock() + self.monitor._jittered(interval)
+                    item.next_check = _iso(next_ts)
+            self.dirty = True
+            self.tab.refresh_row(key)
+            return
+
+        # LIVE check
         self.checking.discard(key)
         entry = self.store.get(key)
         if entry is None:
