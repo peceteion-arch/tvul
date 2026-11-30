@@ -81,6 +81,7 @@ def _make_driver():
     driver.checking = set()
     driver.dirty = False
     driver._results = _make_results()
+    driver._shared_executor = None
     driver.monitor = Monitor(lambda: MonitorPolicy(interval_min=60))
     return driver
 

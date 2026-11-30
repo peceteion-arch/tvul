@@ -1,407 +1,353 @@
-# FAZA 3D.2.1 — FIX SENIOR: SHARED RECHECK EXECUTOR LIFECYCLE + CONCURRENCY
+## FAZA 3D.2.1 — IMPLEMENTARE EFECTIVĂ
+### Shared recheck executor: lifecycle + concurență globală
 
-Pornește EXACT de la starea actuală&#x20;
+Pornim de la codul ACTUAL din `main`.
 
-Nu rescrie arhitectura și nu începe FAZA 3E.
+Nu vreau raportare sau doar teste noi. **Trebuie implementată efectiv corecția în production code și apoi testată.**
 
-## OBIECTIV
+### 1. `tvtester/ui/tvtun_driver.py` — executor unic global
 
-Închide corect FAZA 3D.2 printr-o implementare robustă a lifecycle-ului `_shared_executor` și prin teste deterministe care demonstrează limita GLOBALĂ `recheck_workers`.
+`TvTunDriver` trebuie să aibă **un singur `ThreadPoolExecutor` shared** pentru TOATE verificările HTTP:
 
-Nu modifica:
+- LIVE;
+- VOD periodic;
+- VOD nou rezolvat după `_resolve_finished()`.
 
-- `tvtester/recheck.py`
-- `tvtester/catalog/monitor.py`
-- `tvtester/catalog/tvtun_store.py`
-- logica de rezoluție Chrome
-- persistarea URL-ului
-- retry/repair
-- UI
-- alte faze ale proiectului
+Toate apelurile către `check_stream()` trebuie să ajungă în acest executor.
 
-Modificările trebuie să rămână concentrate în:
+Nu crea executor separat pentru fiecare flux.
 
-- `tvtester/ui/tvtun_driver.py`
-- `tests/test_tvtun_http_integration.py`
+Nu porni thread-uri intermediare care creează sau aleg propriul executor.
 
-și, numai dacă este absolut necesar, alte teste direct relevante.
-
----
-
-# 1. AUDITĂ ÎNAINTE DE MODIFICARE
-
-Înainte să modifici codul, verifică toate locurile din `TvTunDriver` unde:
-
-- se creează `_shared_executor`;
-- se apelează `submit()`;
-- se face `shutdown()`;
-- se lansează `check_stream()` pentru LIVE;
-- se lansează `check_stream()` pentru VOD periodic;
-- se lansează `check_stream()` pentru VOD nou rezolvat.
-
-Nu presupune că implementarea actuală este corectă doar pentru că testele trec.
-
----
-
-# 2. UN SINGUR SHARED EXECUTOR
-
-Trebuie să existe un singur executor logic pentru toate verificările HTTP ale driverului:
+Fluxul trebuie să fie conceptual:
 
 ```text
-LIVE
-VOD periodic
-VOD newly resolved
-        ↓
-_SHARED RECHECK EXECUTOR
-        ↓
-recheck_workers
+LIVE ───────────────┐
+VOD periodic ───────┼──> _shared_executor ──> check_stream()
+VOD resolved ───────┘
 ```
 
-Nu introduce executors separate pentru aceste fluxuri.
+Limita:
 
-Nu modifica `Monitor` pentru a obține acest lucru.
+```python
+self.app.settings.recheck_workers
+```
+
+trebuie să fie limita GLOBALĂ pentru toate aceste verificări.
 
 ---
 
-# 3. CREAREA EXECUTORULUI TREBUIE SĂ FIE RACE-SAFE
+### 2. Crearea lazy trebuie să fie race-safe
 
-Actuala creare lazy a executorului trebuie verificată pentru race:
+Nu este suficient:
 
 ```python
 if self._shared_executor is None:
     self._shared_executor = ThreadPoolExecutor(...)
 ```
 
-Nu accept o implementare în care două thread-uri pot observa simultan `None` și crea două executors.
+pentru că două thread-uri pot intra simultan aici.
 
-Folosește mecanismul minim necesar pentru a garanta:
+Implementează o soluție corectă cu lock, de exemplu un lock dedicat executorului.
 
-```text
-un TvTunDriver
-    ↓
-maximum un executor activ
-```
+Trebuie garantat că două thread-uri concurente nu pot crea două `ThreadPoolExecutor` diferite.
 
-Poate fi un lock dedicat executorului sau alt mecanism simplu și clar.
-
-Nu introduce o infrastructură generică inutilă.
-
----
-
-# 4. LIFECYCLE CORECT
-
-`_shared_executor` trebuie să aibă un lifecycle clar:
-
-```text
-driver creat
-    ↓
-executor = None
-    ↓
-prima verificare HTTP
-    ↓
-executor creat
-    ↓
-verificări
-    ↓
-stop()/cancel_all()
-    ↓
-executor închis
-    ↓
-nicio verificare nouă acceptată de executorul închis
-    ↓
-următoarea pornire
-    ↓
-executor nou și valid
-```
-
-Important:
-
-- nu trebuie reutilizat un executor shutdown;
-- nu trebuie făcut `submit()` pe executor shutdown;
-- trebuie să existe protecție împotriva race între shutdown și submit;
-- nu bloca UI inutil;
-- nu lăsa thread-uri orphaned din cauza lifecycle-ului.
-
-Dacă alegi `shutdown(wait=False)`, demonstrează prin cod și teste că task-urile deja pornite sunt tratate corect și că nu mai pot fi programate task-uri noi.
-
-Dacă este necesar un mecanism de generation/state pentru executor, implementează-l minimal.
-
----
-
-# 5. STOP PE ACELAȘI DRIVER
-
-Corectează testul de restart.
-
-NU accept:
+Fă helper dedicat, de exemplu conceptual:
 
 ```python
-driver = _make_driver()
-driver.stop()
-
-driver2 = _make_driver()
+_get_shared_executor()
 ```
 
-Acesta nu este restart.
+sau echivalentul pe care îl consideri mai potrivit.
 
-Trebuie testat lifecycle-ul real al aceluiași obiect, conform API-ului existent al `TvTunDriver`.
+Helperul trebuie să:
 
-Dacă proiectul are un mecanism existent `start()`/`stop()`, folosește-l.
+- creeze executorul o singură dată;
+- fie thread-safe;
+- detecteze executorul deja shutdown;
+- creeze unul nou dacă driverul este repornit după shutdown;
+- nu creeze executori multipli concurenți.
 
-Testul trebuie să demonstreze:
+Nu modifica inutil alte componente.
+
+---
+
+### 3. `stop()` trebuie să închidă corect executorul
+
+La `stop()`:
+
+- executorul shared trebuie închis;
+- nu trebuie să rămână un executor utilizabil după shutdown;
+- referința internă trebuie gestionată astfel încât un eventual restart să poată crea un executor nou;
+- nu trebuie să existe thread-uri „orfane” create de mecanismul de verificare HTTP.
+
+Păstrează comportamentul existent al driverului și nu rupe celelalte mecanisme de stop.
+
+---
+
+### 4. Submit după shutdown
+
+Trebuie să fie imposibil ca un flux normal să ajungă să facă:
+
+```python
+executor.submit(...)
+```
+
+pe un executor deja închis.
+
+Dacă există o cursă între `stop()` și programarea unui check, trateaz-o controlat.
+
+Nu lăsa:
+
+```text
+RuntimeError: cannot schedule new futures after shutdown
+```
+
+să ajungă necontrolat în UI / thread.
+
+Dacă submit-ul pierde cursa cu shutdown-ul, tratează situația ca un rezultat controlat / abandonat și curăță corect `checking`.
+
+---
+
+### 5. Restart
+
+Trebuie să funcționeze și:
 
 ```text
 driver
- → executor #1
- → stop
- → executor #1 shutdown
- → restart
- → executor #2
- → executor #2 funcțional
+  ↓
+executor creat
+  ↓
+stop()
+  ↓
+executor shutdown
+  ↓
+același driver este pornit/programat din nou
+  ↓
+executor nou
 ```
 
-Dacă arhitectura actuală nu permite restartul direct al aceluiași obiect, NU inventa un API nou doar pentru test. Documentează limita și testează lifecycle-ul real existent.
+Nu este suficient să creezi un `driver2`.
+
+Testează **același obiect `TvTunDriver`**, dacă API-ul actual permite restartul.
+
+Dacă arhitectura actuală nu permite restart direct, nu inventa o nouă arhitectură doar pentru test; documentează exact limita și testează lifecycle-ul real disponibil.
 
 ---
 
-# 6. TEST REAL: SUBMIT DUPĂ SHUTDOWN
+### 6. Elimină mecanismul redundant actual
 
-`test_no_submit_after_shutdown()` trebuie să testeze efectiv situația.
+În prezent LIVE/VOD folosesc thread-uri intermediare care fac lazy creation de executor.
 
-Trebuie să existe:
+Corectează asta.
 
-1. executor activ;
-2. shutdown;
-3. încercare reală de a programa o verificare;
-4. comportament controlat.
-
-Nu este suficient:
-
-```python
-assert executor._shutdown
-```
-
-Testul trebuie să demonstreze că driverul:
-
-- nu aruncă un `RuntimeError` necontrolat către fluxul principal;
-  SAU
-- respinge controlat submit-ul;
-  SAU
-- recreează executorul dacă aceasta este politica corectă a lifecycle-ului.
-
-Alege comportamentul care corespunde arhitecturii actuale și documentează-l prin test.
-
-Nu înghiți generic excepții.
-
----
-
-# 7. CONCURENȚĂ GLOBALĂ — TEST OBLIGATORIU
-
-Trebuie demonstrat efectiv că:
+Nu vreau:
 
 ```text
+_spawn_checks()
+    ↓
+threading.Thread()
+    ↓
+_get/create executor
+```
+
+și separat:
+
+```text
+_spawn_vod_checks()
+    ↓
+threading.Thread()
+    ↓
+_get/create executor
+```
+
+Vreau un mecanism comun.
+
+Poți păstra thread-uri de coordonare numai dacă sunt absolut necesare arhitecturii actuale, dar **crearea executorului și submit-ul trebuie centralizate și sincronizate**.
+
+Preferabil, fiecare task `check_stream()` să fie submit direct în shared executor.
+
+---
+
+### 7. Nu modifica aceste componente
+
+În această fază NU modifica:
+
+- `tvtester/recheck.py`;
+- `tvtester/catalog/monitor.py`;
+- `tvtester/catalog/tvtun_store.py`;
+- mecanismul Chrome / Playwright;
+- rezoluția VOD;
+- `apply_scan()`;
+- persistarea URL-ului;
+- retry/repair;
+- UI în afara modificărilor strict necesare pentru rezultate.
+
+FAZA 3D.2.1 este exclusiv despre:
+
+**shared executor + lifecycle + concurrency.**
+
+---
+
+# TESTE OBLIGATORII
+
+Actualizează `tests/test_tvtun_http_integration.py`.
+
+Nu folosi `time.sleep()` pentru sincronizarea testelor.
+
+Folosește `threading.Event`, `Barrier` sau primitive echivalente deterministe.
+
+## Test 1 — executor shared
+
+Demonstrează că:
+
+- LIVE;
+- VOD periodic;
+- VOD resolved
+
+folosesc același executor.
+
+Nu doar același nume de atribut — verifică efectiv comportamentul.
+
+---
+
+## Test 2 — workers=1, periodic + resolved
+
+Configurează:
+
+```python
 recheck_workers = 1
 ```
 
-permite maximum **1** `check_stream()` activ simultan între:
+Pornește simultan:
 
-- verificare LIVE/periodică;
-- verificare VOD nou rezolvată.
+- un check VOD periodic;
+- un check VOD resolved.
 
-Nu este suficient să lansezi două VOD resolved.
+Folosește `Barrier`/`Event`.
 
-Testul trebuie să pornească:
+Primul worker trebuie să blocheze în `check_stream()`.
 
-```text
-periodic check
-      ↓
-intră efectiv în check_stream()
-      ↓
-rămâne blocat controlat
+Confirmă că al doilea NU intră în `check_stream()` până când primul nu este eliberat.
 
-în acest timp:
+Apoi eliberează primul și confirmă că al doilea rulează.
 
-new resolved VOD
-      ↓
-submit
-```
-
-și să demonstreze că al doilea NU intră în `check_stream()` cât timp primul este activ.
-
-Folosește:
-
-- `threading.Event`
-- `threading.Barrier`
-- lock-uri
-
-pentru sincronizare.
-
-## INTERZIS
-
-Nu folosi:
-
-```python
-time.sleep(...)
-```
-
-ca mecanism de sincronizare sau pentru a „aștepta” ca workerul să ajungă într-o anumită stare.
-
-Poți folosi timeout-uri pe Event/Barrier pentru a evita deadlock-ul testului.
-
-Exemplu conceptual:
-
-```text
-periodic worker
-    ↓
-check_started.set()
-    ↓
-wait release_event
-
-test:
-    wait check_started
-    ↓
-submit resolved worker
-    ↓
-assert resolved_started.wait(short_timeout) == False
-    ↓
-release_event.set()
-    ↓
-resolved_started trebuie ulterior să devină True
-```
-
-Astfel testul demonstrează efectiv limita.
+Acest test trebuie să demonstreze **limita globală**, nu doar limita unui singur flux.
 
 ---
 
-# 8. TEST `recheck_workers = 2`
+## Test 3 — workers=2
 
-Păstrează și un test pentru:
+Configurează:
 
-```text
+```python
 recheck_workers = 2
 ```
 
-care demonstrează că două verificări pot rula simultan.
+Pornește simultan cel puțin:
 
-Folosește `Barrier(2)` pentru a demonstra că ambele worker-e au ajuns efectiv în `check_stream()`.
+- un periodic;
+- un resolved.
 
-Nu folosi `sleep()` pentru sincronizare.
+Folosește `Barrier`.
+
+Confirmă că pot exista simultan maximum 2 verificări active.
+
+Nu folosi sleep pentru a „spera” că thread-urile s-au sincronizat.
 
 ---
 
-# 9. VERIFICĂ ȘI FLUXUL PERIODIC VOD
+## Test 4 — lazy creation race
 
-Nu testa doar LIVE + resolved.
+Pornește două sau mai multe thread-uri care cer simultan executorul.
 
-Verifică faptul că:
+Confirmă:
 
 ```text
-VOD periodic
+toate primesc aceeași instanță ThreadPoolExecutor
 ```
 
-folosește același mecanism global.
-
-Dacă există o cale separată de submit, elimin-o sau direcționeaz-o prin mecanismul comun, fără să modifici `Monitor`.
+și că nu se creează executori multipli.
 
 ---
 
-# 10. NU MODIFICA STAREA CATALOGULUI
+## Test 5 — submit după shutdown
 
-Păstrează invarianta din 3D:
-
-Rezultatul HTTP al unui VOD nou rezolvat NU trebuie să:
-
-- modifice `TvTunItem`;
-- modifice `stream_url` vechi;
-- modifice `referer`;
-- modifice `resolved_at`;
-- apeleze `apply_scan`;
-- apeleze `apply_item_check`;
-- apeleze `store.save()`;
-- modifice `Monitor`.
-
-FAZA 3E se va ocupa separat de persistarea URL-ului după `ST_OK`.
-
----
-
-# 11. NU MODIFICA FLUXUL DE REZOLUȚIE
-
-Nu modifica:
-
-```text
-resolve_single_vod
-    ↓
-VodResolveResult
-    ↓
-drain
-    ↓
-HTTP verification
-    ↓
-VodCheckResult
-```
-
-3D.2 este despre executor/lifecycle/concurrency.
-
----
-
-# 12. TESTE
-
-Păstrează toate testele existente.
-
-Corectează/completează testele 3D.2 astfel încât să acopere:
-
-### Lifecycle
-
-- executor creat lazy;
-- executor shutdown la `stop()`;
-- nu există submit necontrolat după shutdown;
-- restart/lifecycle pe același driver, dacă API-ul existent îl permite;
-- executor nou după restart, nu reutilizarea executorului shutdown.
-
-### Concurrency
-
-- `recheck_workers=1`;
-- periodic + resolved simultan;
-- maximum 1 `check_stream()` activ;
-- al doilea pornește după eliberarea primului;
-- `recheck_workers=2`;
-- două verificări pot fi simultan active.
-
-### Regresie
-
-- LIVE continuă să funcționeze;
-- VOD periodic continuă să funcționeze;
-- VOD resolved continuă să funcționeze;
-- worker exception → `ST_ERROR`;
-- `checking` este eliberat;
-- channel deletion protection rămâne funcțională;
-- URL-ul vechi rămâne neatins.
-
----
-
-# 13. NU ACCEPTA TESTE FLAKY
-
-După modificare, caută explicit în testele 3D.2:
-
-```text
-time.sleep(
-```
-
-și elimină folosirea lui ca mecanism de sincronizare.
-
-Un timeout de siguranță pe:
+Nu testa doar:
 
 ```python
-event.wait(timeout=...)
-barrier.wait(timeout=...)
+executor._shutdown is True
 ```
 
-este acceptat.
+Trebuie efectiv să încerci să programezi un task după shutdown și să verifici că mecanismul `TvTunDriver` tratează situația controlat.
 
-Testele trebuie să fie deterministe.
+Nu vreau excepție necontrolată.
 
 ---
 
-# 14. RUN
+## Test 6 — restart același driver
+
+Dacă API-ul actual permite:
+
+```text
+create driver
+→ creează executor
+→ stop
+→ pornește din nou / execută din nou
+→ verifică executor nou
+```
+
+Confirmă că noul executor este diferit de cel shutdown.
+
+---
+
+## Test 7 — worker exception
+
+`check_stream()` trebuie să arunce o excepție.
+
+Confirmă că:
+
+- se publică `ST_ERROR`;
+- `checking` este eliberat;
+- executorul rămâne funcțional;
+- următorul check poate rula.
+
+---
+
+## Test 8 — canal șters
+
+Păstrează regresia existentă:
+
+```text
+rezolvare VOD
+→ canal șters
+→ rezultat ajunge ulterior
+```
+
+Nu trebuie să apară:
+
+- excepție;
+- scriere în store;
+- recrearea canalului;
+- modificarea altui item.
+
+---
+
+# REGULĂ IMPORTANTĂ
+
+Nu modifica semantica rezultatelor existente.
+
+În special:
+
+- `VodResolveResult` rămâne rezultat al rezoluției Chrome;
+- `VodCheckResult` rămâne rezultat al verificării HTTP;
+- această fază NU salvează URL-ul nou;
+- această fază NU modifică `TvTunStore`;
+- această fază NU modifică `Monitor`.
+
+---
+
+# VALIDARE FINALĂ
 
 Rulează:
 
@@ -415,48 +361,25 @@ apoi:
 pytest -q
 ```
 
-Nu declara FAZA 3D.2 finalizată dacă există failure.
+Trebuie să fie toate testele verzi.
 
-Raportează exact:
+În raportul final vreau exact:
 
-- numărul testelor;
-- failures;
-- skipped;
-- warning-uri relevante.
+1. ce ai modificat în `tvtun_driver.py`;
+2. cum este garantat că există un singur shared executor;
+3. cum este protejată crearea lazy împotriva race condition;
+4. cum funcționează shutdown/restart;
+5. cum este prevenit submit-ul după shutdown;
+6. ce teste noi ai adăugat;
+7. rezultatul exact al celor două comenzi pytest;
+8. confirmare explicită că NU ai modificat:
+   - `recheck.py`;
+   - `Monitor`;
+   - `TvTunStore`;
+   - persistarea URL-ului;
+   - retry/repair;
+   - Chrome/VOD resolution.
 
----
+**Nu declara FAZA 3D.2.1 finalizată dacă production code nu a fost modificat efectiv.**
 
-# 15. RAPORT FINAL OBLIGATORIU
-
-La final raportează:
-
-### A. Fișiere modificate
-
-### B. Cod production modificat
-
-### C. Cum este garantat un singur shared executor
-
-### D. Cum este protejat lifecycle-ul submit/shutdown
-
-### E. Cum este demonstrată limita globală `recheck_workers`
-
-### F. Ce teste noi/modificate există
-
-### G. Rezultatul testelor
-
-### H. Confirmare explicită
-
-Confirmă explicit:
-
-```text
-NU există persistare a URL-ului nou în această fază.
-NU există retry/repair.
-NU există modificări în Monitor.
-NU există modificări în recheck.py.
-NU există modificări în TvTunStore.
-```
-
-Nu face alte modificări în afara scopului FAZA 3D.2.1.
-
-După implementare, oprește-te și așteaptă review-ul.
-Nu începe FAZA 3E.
+După implementare și teste, oprește-te. Nu începe FAZA 3E.

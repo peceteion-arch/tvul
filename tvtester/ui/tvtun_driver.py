@@ -101,15 +101,25 @@ class TvTunDriver:
         self._resolve_results: "queue.Queue[VodResolveResult]" = queue.Queue()
         self._vod_check_results: "queue.Queue[VodCheckResult]" = queue.Queue()
         self._shared_executor: ThreadPoolExecutor | None = None
+        self._executor_lock = threading.Lock()
         self._next_manual_start = 0.0
         self._after_id = None
         self._last_save = time.monotonic()
         self._announced_pause = 0.0
         self._net_warned = False
 
-    # --------------------------------------------------------
-    # pornire / oprire
-    # --------------------------------------------------------
+    def _get_shared_executor(self) -> ThreadPoolExecutor:
+        """Returnează un executor partajat, creat lazy și thread-safe."""
+        if not hasattr(self, "_executor_lock"):
+            self._executor_lock = threading.Lock()
+        if not hasattr(self, "_shared_executor"):
+            self._shared_executor = None
+
+        with self._executor_lock:
+            if self._shared_executor is None or getattr(self._shared_executor, "_shutdown", False):
+                workers = max(1, self.app.settings.recheck_workers)
+                self._shared_executor = ThreadPoolExecutor(max_workers=workers)
+            return self._shared_executor
 
     @property
     def enabled(self) -> bool:
@@ -490,12 +500,7 @@ class TvTunDriver:
             finally:
                 self.checking.discard(check_id)
 
-        executor = self._shared_executor
-        if executor is None:
-            workers = max(1, self.app.settings.recheck_workers)
-            executor = ThreadPoolExecutor(max_workers=workers)
-            self._shared_executor = executor
-        executor.submit(run)
+        self._get_shared_executor().submit(run)
 
     def get_resolve_results(self, limit: int = 0) -> list[VodResolveResult]:
         """Preluă rezultatele rezoluțiilor individuale din coada internă.
@@ -651,21 +656,19 @@ class TvTunDriver:
         self.checking.update(f"{key}:{item.prog_id}" for key, item in items)
         timeout = self.app.settings.recheck_timeout_s
         results = self._results
-
-        def one(item: tuple[str, object]) -> tuple[str, str | None, CheckResult]:
-            key, vod = item
-            return key, vod.prog_id, check_stream(vod.stream_url, vod.referer, timeout)
+        executor = self._get_shared_executor()
 
         def run() -> None:
-            executor = getattr(self, "_shared_executor", None)
-            if executor is None:
-                workers = max(1, self.app.settings.recheck_workers)
-                executor = ThreadPoolExecutor(max_workers=workers)
-                self._shared_executor = executor
-            for outcome in executor.map(one, items):
-                results.put(outcome)
+            for key, vod in items:
+                try:
+                    res = check_stream(vod.stream_url, vod.referer, timeout)
+                    results.put((key, vod.prog_id, res))
+                except Exception:
+                    results.put((key, vod.prog_id, CheckResult(ST_ERROR, "eroare la verificare", 0)))
+                finally:
+                    self.checking.discard(f"{key}:{vod.prog_id}")
 
-        threading.Thread(target=run, name="tvtun-vod-check", daemon=True).start()
+        executor.submit(run)
 
     def _spawn_checks(self, entries: list[TvTunEntry]) -> None:
         items = [(e.key, e.live_url, e.live_referer) for e in entries
@@ -675,21 +678,19 @@ class TvTunDriver:
         self.checking.update(key for key, _u, _r in items)
         timeout = self.app.settings.recheck_timeout_s
         results = self._results
-
-        def one(item: tuple[str, str, str]) -> tuple[str, str | None, CheckResult]:
-            key, url, referer = item
-            return key, None, check_stream(url, referer, timeout)
+        executor = self._get_shared_executor()
 
         def run() -> None:
-            executor = getattr(self, "_shared_executor", None)
-            if executor is None:
-                workers = max(1, self.app.settings.recheck_workers)
-                executor = ThreadPoolExecutor(max_workers=workers)
-                self._shared_executor = executor
-            for outcome in executor.map(one, items):
-                results.put(outcome)
+            for key, url, referer in items:
+                try:
+                    res = check_stream(url, referer, timeout)
+                    results.put((key, None, res))
+                except Exception:
+                    results.put((key, None, CheckResult(ST_ERROR, "eroare la verificare")))
+                finally:
+                    self.checking.discard(key)
 
-        threading.Thread(target=run, name="tvtun-check", daemon=True).start()
+        executor.submit(run)
 
     def _drain_checks(self) -> None:
         while True:
