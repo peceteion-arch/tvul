@@ -1,0 +1,74 @@
+# FAZA 3C.3.1 — REPARAREA COMPLETĂ A TIMEOUT-ULUI VOD
+
+Lucrează pe ultimul commit de pe `main`, după FAZA 3C.3.
+
+## Probleme confirmate în codul actual
+
+În `tvtester/ui/tvtun_driver.py`, `_harvest()` apelează:
+
+- `_resolve_cancelled(key, slot)`
+- `_resolve_timed_out(key, slot)`
+
+Ambele metode lipsesc din `TvTunDriver`. În forma actuală, ramurile de timeout pot produce `AttributeError`.
+
+Fișierul `tests/test_tvtun_vod_timeout.py` conține doar două teste și nu verifică scenariul critic în care `Future.cancel()` returnează `False`.
+
+## Cerințe obligatorii
+
+1. Implementează `_resolve_cancelled()`:
+   - tratează anularea reușită fără publicarea unui rezultat de rezoluție;
+   - loghează anularea;
+   - nu modifică store-ul și nu apelează Monitor.
+
+2. Implementează `_resolve_timed_out()`:
+   - publică exact un `VodResolveResult`;
+   - `success=False`;
+   - `stream_url` gol;
+   - motiv explicit de timeout;
+   - verifică dacă înregistrarea canalului mai există înainte de publicare;
+   - nu citește ulterior rezultatul Future-ului;
+   - nu modifică store-ul și nu apelează Monitor.
+
+3. Previne publicarea tardivă:
+   - după timeout, slotul este eliberat;
+   - dacă Future-ul se finalizează ulterior, rezultatul său nu trebuie publicat;
+   - nu introduce callback-uri care pot publica rezultate după timeout;
+   - nu introduce thread-uri sau mecanisme suplimentare de polling.
+
+4. Păstrează `_resolve_finished()` pentru Future-urile finalizate normal și pentru excepțiile lor. Nu amesteca timeout-ul local cu procesarea normală.
+
+## Teste obligatorii
+
+Folosește `concurrent.futures.Future` real, nu doar mock-uri superficiale.
+
+Testează explicit:
+
+- Future finalizat înainte de timeout: rezultat normal;
+- Future anulat cu succes: fără rezultat publicat;
+- Future pornit cu `set_running_or_notify_cancel()`, astfel încât `cancel()` să returneze `False`;
+- timeout în acest scenariu: un singur rezultat de eșec;
+- finalizarea ulterioară a Future-ului: niciun rezultat suplimentar;
+- slotul este eliberat;
+- o nouă rezoluție poate porni după timeout;
+- canal șters înainte de timeout: fără rezultat publicat;
+- scanările normale continuă să folosească `_scan_finished()`;
+- rezoluțiile individuale nu apelează `apply_scan()`, `apply_check()` sau metode Monitor.
+
+Testele trebuie să verifice rezultatele efective din `get_resolve_results()`, nu doar că anumite metode au fost apelate.
+
+## Limite stricte
+
+Nu modifica:
+- `monitor.py`
+- `tvtun_store.py`
+- `settings.py`
+- `recheck.py`
+- arhitectura browserului.
+
+Nu implementa încă verificarea HTTP, salvarea URL-ului sau repararea automată.
+
+Rulează testele specifice și `pytest -q`. Verifică efectiv că nu mai există apeluri către metode nedefinite.
+
+Raportează fișierele modificate, testele executate și numărul exact de teste trecute/eșuate.
+
+**Oprește-te după această corecție. Nu începe faza următoare.**

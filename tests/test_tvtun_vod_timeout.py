@@ -1,39 +1,23 @@
 import pytest
 from unittest import mock
-import asyncio
 from concurrent.futures import Future
+import time
 from tvtester.ui.tvtun_driver import TvTunDriver, ScanSlot, VodResolveResult
 from tvtester.catalog.tvtun_store import TvTunEntry
 from tvtester.models import Kind
 
-def _make_driver_with_browser():
-    class _Browser:
-        def __init__(self):
-            self.calls = []
-            self.futures = []
-        def scan_tvtun_tab(self, url, timeout, resolve_ids=(), resolve_first=0):
-            future = Future()
-            self.calls.append({"url": url, "timeout": timeout, "ids": tuple(resolve_ids), "first": resolve_first})
-            self.futures.append(future)
-            return future
-
+def _make_driver():
     class _App:
-        def __init__(self, browser):
-            self._browser = browser
-            self._settings = mock.Mock()
-            self._settings.recheck_workers = 2
-            self._settings.recheck_timeout_s = 0.5
-            self._settings.tvtun_interval_min = 60
-            self._settings.tvtun_monitor_enabled = False
+        def __init__(self):
+            self.settings = mock.Mock()
+            self.settings.recheck_workers = 2
+            self.settings.recheck_timeout_s = 0.5
             self.browser_state = "ready"
             self.log_line = mock.Mock()
             self.root = mock.Mock()
-        settings = property(lambda self: self._settings)
-        browser = property(lambda self: self._browser)
         def safe(self, action, *args): return action(*args)
 
-    browser = _Browser()
-    app = _App(browser)
+    app = _App()
     tab = mock.Mock()
     tab.app = app
     driver = TvTunDriver.__new__(TvTunDriver)
@@ -46,40 +30,112 @@ def _make_driver_with_browser():
     driver._results = mock.Mock()
     driver._resolve_results = mock.Mock()
     driver.slots = {}
-    return driver, browser
+    return driver
 
-def test_harvest_handles_timeout_properly():
-    """Timeout-ul local declanșează anularea și un rezultat de eșec."""
-    driver, browser = _make_driver_with_browser()
-    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
-    driver.store.get = mock.Mock(return_value=e)
-
-    # Lansează rezoluție
-    driver._resolve_single_vod(e, "1")
-    slot = driver.slots["a"]
-
-    # Simulează timeout local depășit (started acum mult timp)
-    slot.started = 0
-
-    # _harvest ar trebui să anuleze future-ul și să proceseze
-    with mock.patch.object(driver, "_resolve_finished") as mock_resolve:
-        driver._harvest()
-        assert slot.future.cancelled()
-        mock_resolve.assert_called_once()
-        assert "a" not in driver.slots
-
-def test_resolve_finished_publishes_timeout_result():
-    """Rezultatul de timeout este publicat și slotul eliberat."""
-    driver, browser = _make_driver_with_browser()
+def test_resolve_finished_success_before_timeout():
+    """Future finalizat normal înainte de timeout: rezultat normal."""
+    driver = _make_driver()
     e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
     driver.store.get = mock.Mock(return_value=e)
 
     future = Future()
-    future.cancel() # simulează anularea după timeout
-    slot = ScanSlot(future, 0.0, manual=False, timeout=1.0, individual=True, prog_id="1")
+    future.set_result({"vod": [{"prog_id": "1", "stream_url": "https://a.com"}]})
+    slot = ScanSlot(future, time.monotonic(), manual=False, timeout=10.0, individual=True, prog_id="1")
+    driver.slots["a"] = slot
 
-    driver._resolve_finished("a", slot)
-
-    # Rezultatul nu trebuie publicat pentru că a fost anulat
-    driver._resolve_results.put.assert_not_called()
+    driver._harvest()
     assert "a" not in driver.slots
+    assert driver._resolve_results.put.called
+    result = driver._resolve_results.put.call_args[0][0]
+    assert result.success
+    assert result.stream_url == "https://a.com"
+
+def test_resolve_cancelled_successfully():
+    """Future anulat cu succes: fără rezultat publicat."""
+    driver = _make_driver()
+    future = Future()
+    # set_running_or_notify_cancel pt a preveni cancel() să returneze True
+    # dar aici vrem să returneze True, deci nu facem set_running_or_notify_cancel
+    slot = ScanSlot(future, time.monotonic(), manual=False, timeout=0.1, individual=True, prog_id="1")
+    driver.slots["a"] = slot
+    # Simulează depășirea timeout-ului
+    slot.started = time.monotonic() - 10
+
+    driver._harvest()
+    assert future.cancelled()
+    assert "a" not in driver.slots
+    driver._resolve_results.put.assert_not_called()
+
+def test_resolve_timed_out_no_cancel():
+    """Future care rulează și nu poate fi anulat: un singur rezultat de eșec."""
+    driver = _make_driver()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+
+    future = Future()
+    future.set_running_or_notify_cancel()
+    slot = ScanSlot(future, time.monotonic(), manual=False, timeout=0.1, individual=True, prog_id="1")
+    driver.slots["a"] = slot
+    # Simulează depășirea timeout-ului
+    slot.started = time.monotonic() - 10
+
+    driver._harvest()
+    assert not future.cancelled()
+    assert "a" not in driver.slots
+
+    assert driver._resolve_results.put.call_count == 1
+    result = driver._resolve_results.put.call_args[0][0]
+    assert not result.success
+    assert "timeout" in result.reason.lower()
+
+def test_delayed_result_not_published():
+    """Finalizarea ulterioară a Future-ului: niciun rezultat suplimentar."""
+    driver = _make_driver()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+
+    future = Future()
+    future.set_running_or_notify_cancel()
+    slot = ScanSlot(future, time.monotonic(), manual=False, timeout=0.1, individual=True, prog_id="1")
+    driver.slots["a"] = slot
+    slot.started = time.monotonic() - 10
+
+    # Timeout
+    driver._harvest()
+    assert driver._resolve_results.put.call_count == 1
+
+    # Future se termină acum
+    future.set_result({"vod": [{"prog_id": "1", "stream_url": "https://a.com"}]})
+
+    # Alt tick
+    driver._harvest()
+    assert driver._resolve_results.put.call_count == 1 # Nu s-a mai adăugat nimic
+
+def test_resolve_channel_deleted_before_timeout():
+    """Canal șters înainte de timeout: fără rezultat publicat."""
+    driver = _make_driver()
+    driver.store.get = mock.Mock(return_value=None)
+
+    future = Future()
+    future.set_running_or_notify_cancel()
+    slot = ScanSlot(future, time.monotonic(), manual=False, timeout=0.1, individual=True, prog_id="1")
+    driver.slots["a"] = slot
+    slot.started = time.monotonic() - 10
+
+    driver._harvest()
+    driver._resolve_results.put.assert_not_called()
+
+def test_normal_scan_regression():
+    """Scanările normale continuă să folosească _scan_finished."""
+    driver = _make_driver()
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a", mode="VOD")
+    driver.store.get = mock.Mock(return_value=e)
+
+    future = Future()
+    future.set_result({"reason": "", "mode": "VOD", "vod": []})
+    slot = ScanSlot(future, time.monotonic(), manual=False, timeout=10.0, individual=False, prog_id="")
+    driver.slots["a"] = slot
+
+    with mock.patch.object(driver, "_scan_finished") as mock_scan:
+        driver._harvest()
+        mock_scan.assert_called_once()

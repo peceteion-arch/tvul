@@ -298,31 +298,43 @@ class TvTunDriver:
 
     def _harvest(self) -> None:
         for key, slot in list(self.slots.items()):
-            overdue = time.monotonic() - slot.started > slot.timeout + 30
+            overdue = time.monotonic() - slot.started > slot.timeout
             if not (slot.future.done() or overdue):
                 continue
 
             del self.slots[key]
 
             if slot.individual:
-                # Diferențiază cele trei stări pentru sloturile individuale:
                 if slot.future.done():
-                    # Future finalizat (succes, excepție sau anulare) -> procesează rezultatul
                     self._resolve_finished(key, slot)
                 else:
                     # Timeout local: Future încă rulează
                     cancelled = slot.future.cancel()
                     if cancelled:
-                        # Anulare reușită: operația nu a pornit nici o rezoluție
                         self._resolve_cancelled(key, slot)
                     else:
-                        # Anulare nereușită: operația rulează deja -> timeout
                         self._resolve_timed_out(key, slot)
             else:
                 # Scanare normală: comportamentul rămâne neschimbat
                 if not slot.future.done():
                     slot.future.cancel()
                 self._scan_finished(key, slot)
+
+    def _resolve_cancelled(self, key: str, slot: ScanSlot) -> None:
+        entry = self.store.get(key)
+        name = entry.display_name if entry else key
+        self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} a fost anulată.")
+
+    def _resolve_timed_out(self, key: str, slot: ScanSlot) -> None:
+        entry = self.store.get(key)
+        name = entry.display_name if entry else key
+        self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} a expirat (timeout).")
+        if entry:
+            self._resolve_results.put(VodResolveResult(
+                entry_key=key, prog_id=slot.prog_id,
+                success=False, reason="rezoluția a expirat (timeout local)",
+            ))
+            self.tab.refresh_row(key)
 
     def _resolve_finished(self, key: str, slot: ScanSlot) -> None:
         """Procesează rezultatul unei rezoluții individuale VOD.
