@@ -8,8 +8,8 @@ import pytest
 
 from tvtester.catalog.entries import RECHECK_OFF, ST_DEAD, ST_OK, ST_UNKNOWN
 from tvtester.catalog.monitor import Monitor, MonitorPolicy, _iso, _ts
-from tvtester.catalog.tvtun_store import (TvTunEntry, TvTunStore, make_key, normalize_url,
-                                          slug_from_url)
+from tvtester.catalog.tvtun_store import (TvTunEntry, TvTunItem, TvTunStore, make_key,
+                                          normalize_url, slug_from_url)
 
 T0 = datetime(2026, 11, 27, 12, 0).timestamp()
 
@@ -171,6 +171,162 @@ def test_entry_works_as_both_entry_and_record_for_the_monitor(tmp_path):
     assert mon.on_check(e, e, ST_OK) == "ok"                          # scanare reușită: următoarea peste interval
     assert (e.attempts, e.giveups) == (0, 0)
     assert 60 * 60 * 0.85 < _ts(e.next_check) - T0 < 60 * 60 * 1.15   # 60 min implicit ±jitter
+
+
+def test_new_item_has_correct_defaults():
+    """TvTunItem nou are valorile implicite corecte."""
+    item = TvTunItem(
+        prog_id="1",
+        title="Film 1",
+        stream_url="https://cdn/1.m3u8",
+        resolved_at="2026-11-30T12:00:00",
+    )
+    assert item.status == ST_UNKNOWN
+    assert item.detail == ""
+    assert item.last_check == ""
+    assert item.last_ok == ""
+    assert item.next_check == ""
+    assert item.refresh_due == ""
+    assert item.attempts == 0
+    assert item.giveups == 0
+    assert item.errors == 0
+
+
+def test_old_item_without_monitoring_fields_can_load():
+    """Un item existent fără noile câmpuri (_compatibilitate_) se poate încărca."""
+    item = TvTunItem.from_dict({
+        "prog_id": "1",
+        "title": "Film 1",
+        "stream_url": "https://cdn/1.m3u8",
+        "resolved_at": "2026-11-30T12:00:00",
+    })
+    assert item.prog_id == "1"
+    assert item.title == "Film 1"
+    assert item.status == ST_UNKNOWN  # default
+    assert item.last_check == ""  # default
+    assert item.next_check == ""  # default
+    assert item.attempts == 0  # default
+
+
+def test_serialization_preserves_monitoring_fields():
+    """Serializarea/deserializarea păstrează noile câmpuri."""
+    item = TvTunItem.from_dict({
+        "prog_id": "1",
+        "title": "Film 1",
+        "stream_url": "https://cdn/1.m3u8",
+        "resolved_at": "2026-11-30T12:00:00",
+        "status": ST_DEAD,
+        "detail": "file not found",
+        "last_check": "2026-11-30T12:01:00",
+        "last_ok": "2026-11-30T11:59:00",
+        "next_check": "2026-11-30T13:00:00",
+        "refresh_due": "2026-11-30T13:30:00",
+        "attempts": 3,
+        "giveups": 1,
+        "errors": 2,
+    })
+    assert item.status == ST_DEAD
+    assert item.detail == "file not found"
+    assert item.last_check == "2026-11-30T12:01:00"
+    assert item.last_ok == "2026-11-30T11:59:00"
+    assert item.next_check == "2026-11-30T13:00:00"
+    assert item.refresh_due == "2026-11-30T13:30:00"
+    assert item.attempts == 3
+    assert item.giveups == 1
+    assert item.errors == 2
+
+    # Verify serialization preserves all fields
+    item_dict = item.to_dict()
+    assert item_dict["status"] == ST_DEAD
+    assert item_dict["detail"] == "file not found"
+    assert item_dict["last_check"] == "2026-11-30T12:01:00"
+    assert item_dict["last_ok"] == "2026-11-30T11:59:00"
+    assert item_dict["next_check"] == "2026-11-30T13:00:00"
+    assert item_dict["refresh_due"] == "2026-11-30T13:30:00"
+    assert item_dict["attempts"] == 3
+
+
+def test_apply_scan_preserves_monitoring_state_on_existing_progid():
+    """TvTunEntry.apply_scan() păstrează starea monitorizării pentru același prog_id."""
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a")
+    e.apply_scan({"mode": "VOD", "channel_name": "Canal A", "vod": [
+        {
+            "prog_id": "1",
+            "title": "Film 1",
+            "stream_url": "https://cdn/1.m3u8",
+            "status": ST_DEAD,
+            "detail": "not found",
+            "last_check": "2026-11-30T12:00:00",
+            "attempts": 3,
+        }
+    ]})
+    # First scan
+    item1 = e.items[0]
+    assert item1.status == ST_DEAD
+    assert item1.attempts == 3
+
+    # Apply scan again with same prog_id but new fields
+    e.apply_scan({"mode": "VOD", "vod": [
+        {
+            "prog_id": "1",
+            "title": "Film 1",
+            "status": ST_OK,  # Different status
+            "detail": "ok now",
+        }
+    ]})
+
+    # State should be preserved, not replaced with new values
+    item1 = e.items[0]
+    assert item1.prog_id == "1"
+    assert item1.status == ST_DEAD  # Preserved from first scan
+    assert item1.detail == "not found"
+    assert item1.attempts == 3
+    assert item1.last_check == "2026-11-30T12:00:00"
+
+
+def test_apply_scan_does_not_transfer_monitoring_state_between_progs():
+    """apply_scan() nu transferă starea de monitorizare între programe cu ID-uri diferite."""
+    e = TvTunEntry(key="a", url="https://tvtun.com/canal/?url=a")
+    # Apply scan: two programs — prog 1 is dead (attempts=5), prog 2 has no stream yet
+    e.apply_scan({"mode": "VOD", "channel_name": "Canal A", "vod": [
+        {
+            "prog_id": "1",
+            "title": "Film 1",
+            "stream_url": "https://cdn/1.m3u8",
+            "status": ST_DEAD,
+            "attempts": 5,
+        },
+        {
+            "prog_id": "2",
+            "title": "Film 2",
+        },
+    ]})
+
+    by = {item.prog_id: item for item in e.items}
+    assert by["1"].status == ST_DEAD
+    assert by["1"].attempts == 5
+    assert by["2"].status == ST_UNKNOWN, "prog 2 (new, no stream) should be default"
+    assert by["2"].attempts == 0, "prog 2 must not inherit prog 1's attempts"
+
+    # Re-scan: prog 1 still present (survives merge, state preserved), prog 2 still present
+    e.apply_scan({"mode": "VOD", "channel_name": "Canal A", "vod": [
+        {
+            "prog_id": "1",
+            "title": "Film 1",
+        },
+        {
+            "prog_id": "2",
+            "title": "Film 2",
+        },
+    ]})
+
+    by = {item.prog_id: item for item in e.items}
+    # prog 1 survived — its monitoring state is preserved from before
+    assert by["1"].status == ST_DEAD
+    assert by["1"].attempts == 5
+    # prog 2 survived — its monitoring state is default (it was never checked)
+    assert by["2"].status == ST_UNKNOWN
+    assert by["2"].attempts == 0
 
 
 def test_interval_off_stops_scheduling_for_that_channel(tmp_path):

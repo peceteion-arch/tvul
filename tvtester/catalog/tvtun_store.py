@@ -59,12 +59,46 @@ class TvTunItem:
     referer: str = ""
     resolved_at: str = ""   # când s-a obținut stream_url (tokenii expiră)
 
+    # Monitoring state (individual stream)
+    status: str = ST_UNKNOWN
+    detail: str = ""
+    last_check: str = ""
+    last_ok: str = ""
+    next_check: str = ""
+    refresh_due: str = ""
+    attempts: int = 0
+    giveups: int = 0
+    errors: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return vars(self).copy()
+
     @classmethod
     def from_dict(cls, raw: Any) -> "TvTunItem | None":
         if not isinstance(raw, dict) or not _str(raw.get("prog_id")) or not _str(raw.get("title")):
             return None
-        return cls(**{k: _str(raw.get(k)) for k in ("prog_id", "title", "time_str", "stream_url",
-                                                    "referer", "resolved_at")})
+
+        # Construct fields dictionary from raw keys
+        # Use _str to convert to string (handles None, empty, etc.)
+        # Monitoring fields use _int for numeric fields
+        fields = {
+            "prog_id": _str(raw.get("prog_id")),
+            "title": _str(raw.get("title")),
+            "time_str": _str(raw.get("time_str")),
+            "stream_url": _str(raw.get("stream_url")),
+            "referer": _str(raw.get("referer")),
+            "resolved_at": _str(raw.get("resolved_at")),
+            "status": _str(raw.get("status"), ST_UNKNOWN),
+            "detail": _str(raw.get("detail"), ""),
+            "last_check": _str(raw.get("last_check"), ""),
+            "last_ok": _str(raw.get("last_ok"), ""),
+            "next_check": _str(raw.get("next_check"), ""),
+            "refresh_due": _str(raw.get("refresh_due"), ""),
+            "attempts": max(0, _int(raw.get("attempts"), 0)),
+            "giveups": max(0, _int(raw.get("giveups"), 0)),
+            "errors": max(0, _int(raw.get("errors"), 0)),
+        }
+        return cls(**fields)
 
 
 @dataclass
@@ -140,12 +174,29 @@ class TvTunEntry:
                 item = TvTunItem.from_dict(raw)
                 if item is None:
                     continue
-                if item.stream_url:
+                if item.prog_id in old:
+                    # prog_id survived the re-scan — keep monitoring state,
+                    # update stream_url/referer/resolved_at from the new scan
+                    old_item = old[item.prog_id]
+                    if item.stream_url:
+                        item.resolved_at = stamp
+                    elif old_item.stream_url:
+                        item.stream_url = old_item.stream_url
+                        item.referer = old_item.referer
+                        item.resolved_at = old_item.resolved_at
+                    # copy monitoring state back from old
+                    item.status = old_item.status
+                    item.detail = old_item.detail
+                    item.last_check = old_item.last_check
+                    item.last_ok = old_item.last_ok
+                    item.next_check = old_item.next_check
+                    item.refresh_due = old_item.refresh_due
+                    item.attempts = old_item.attempts
+                    item.giveups = old_item.giveups
+                    item.errors = old_item.errors
+                elif item.stream_url:
+                    # new prog_id with a resolved stream — fresh monitoring state
                     item.resolved_at = stamp
-                elif item.prog_id in old:
-                    item.stream_url = old[item.prog_id].stream_url
-                    item.referer = old[item.prog_id].referer
-                    item.resolved_at = old[item.prog_id].resolved_at
                 merged.append(item)
             self.items = merged
 
@@ -153,7 +204,7 @@ class TvTunEntry:
 
     def to_dict(self) -> dict[str, Any]:
         data = {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "items"}
-        data["items"] = [vars(item).copy() for item in self.items]
+        data["items"] = [item.to_dict() for item in self.items]
         return data
 
     @classmethod

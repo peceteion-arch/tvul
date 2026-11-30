@@ -60,7 +60,7 @@ class TvTunVodItem:
     time_str: str
     title: str
     stream_url: str = ""
-    referer: str = TVTUN_BASE_URL
+    referer: str = TVTUN_BASE_URL  # Will be "" by default
 
 
 @dataclass
