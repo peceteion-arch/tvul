@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from dataclasses import dataclass
 
-from ..catalog.entries import ST_DEAD, ST_OK
+from ..catalog.entries import ST_DEAD, ST_ERROR, ST_OK
 from ..catalog.monitor import Monitor, format_wait, policy_from_settings, seconds_until, _iso
 from ..catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry
 from ..models import Kind
@@ -100,6 +100,7 @@ class TvTunDriver:
         self._results: "queue.Queue[tuple[str, str | None, CheckResult]]" = queue.Queue()
         self._resolve_results: "queue.Queue[VodResolveResult]" = queue.Queue()
         self._vod_check_results: "queue.Queue[VodCheckResult]" = queue.Queue()
+        self._shared_executor: ThreadPoolExecutor | None = None
         self._next_manual_start = 0.0
         self._after_id = None
         self._last_save = time.monotonic()
@@ -200,6 +201,7 @@ class TvTunDriver:
         self._after_id = None
         try:
             self._harvest()
+            self._drain_resolve_results()
             self._drain_checks()
             self._start_manual()
             if self.enabled:
@@ -212,6 +214,18 @@ class TvTunDriver:
         finally:
             if self._after_id is None:
                 self._after_id = self.app.root.after(TICK_MS, self._tick)
+
+    def _drain_resolve_results(self) -> None:
+        """Consumează rezultatele rezoluției individuale și lansează verificările HTTP pentru cele valide.
+
+        Un singur consumator (acest ciclu) evită concurența și procesarea duplicată.
+        Rezultatele eșuate nu pornesc verificări HTTP.
+        """
+        results = self.get_resolve_results()
+        for result in results:
+            if not result.success:
+                continue
+            self._spawn_vod_check_from_resolve(result)
 
     def flush(self, force: bool = False) -> None:
         if self.dirty and (force or time.monotonic() - self._last_save >= SAVE_EVERY_S):
@@ -387,6 +401,7 @@ class TvTunDriver:
         elif not matches:
             outcome = VodResolveResult(entry_key=key, prog_id=slot.prog_id, success=False, reason=scan_reason or "negăsit")
             self._resolve_results.put(outcome)
+            self.app.log_line(Kind.WARNING, f"{name}: rezoluția {slot.prog_id} -> eșuată ({outcome.reason}).")
         else:
             vod_entry = matches[0]
             stream_url = str(vod_entry.get("stream_url", "")).strip()
@@ -402,26 +417,45 @@ class TvTunDriver:
                 outcome = VodResolveResult(entry_key=key, prog_id=slot.prog_id, title=title, stream_url=stream_url, referer=referer, success=True)
                 self._resolve_results.put(outcome)
                 self.app.log_line(Kind.INFO, f"{name}: rezoluția {slot.prog_id} -> reușită.")
-                # FAZA 3D: Pornește verificarea HTTP imediat
-                self._spawn_vod_check_from_resolve(outcome)
 
         self.tab.refresh_row(key)
 
     def _spawn_vod_check_from_resolve(self, result: VodResolveResult) -> None:
-        """FAZA 3D: Pornește verificarea HTTP pentru un rezultat VOD rezolvat cu succes.
+        """FAZA 3D.1: Pornește verificarea HTTP pentru un rezultat VOD rezolvat cu succes.
 
+        Validează înainte de a porni: canalul există în store, programul `prog_id`
+        există în `entry.items`, URL-ul este HTTP/HTTPS valid, rezultatul e `success=True`.
         Rezultatul verificării (fără a modifica store-ul) e pus în coada internă
         `self._vod_check_results`, consumabil ulterior prin `get_vod_check_results()`.
         Nu se apelează `apply_scan()` / `apply_item_check()` / `Monitor`.
-        Respectă limita `recheck_workers` printr-un ThreadPoolExecutor.
+        Respectă limita globală `recheck_workers` printr-un executor comun.
         """
+        # Validare: canalul trebuie să existe în store
+        entry = self.store.get(result.entry_key)
+        if entry is None:
+            self.app.log_line(
+                Kind.WARNING,
+                f"VOD {result.entry_key}:{result.prog_id} — canalul nu mai există, nu se pornește verificarea.",
+            )
+            return
+
+        # Validare: programul trebuie să existe în lista de itemuri VOD
+        item = next((i for i in entry.items if i.prog_id == result.prog_id), None)
+        if item is None:
+            self.app.log_line(
+                Kind.WARNING,
+                f"VOD {result.entry_key}:{result.prog_id} — programul nu mai există în itemuri, nu se pornește verificarea.",
+            )
+            return
+
+        # Validare: URL-ul trebuie să fie HTTP/HTTPS valid
         if not result.stream_url or not is_http_url(result.stream_url):
             return
 
         timeout = self.app.settings.recheck_timeout_s
 
-        # Identificator unic pentru a preveni duplicatele
-        check_id = f"{result.entry_key}:{result.prog_id}"
+        # Identificator unic cu prefix explicit pentru verificările nou rezolvate
+        check_id = f"vod-resolve:{result.entry_key}:{result.prog_id}"
         if check_id in self.checking:
             return
         self.checking.add(check_id)
@@ -439,15 +473,43 @@ class TvTunDriver:
                     detail=res.detail,
                     reason=result.reason,
                 ))
+            except Exception as exc:  # noqa: BLE001 - excepția workerului devine un rezultat ST_ERROR
+                self._vod_check_results.put(VodCheckResult(
+                    entry_key=result.entry_key,
+                    prog_id=result.prog_id,
+                    stream_url=result.stream_url,
+                    referer=result.referer,
+                    success=result.success,
+                    status=ST_ERROR,
+                    detail=f"excepție worker: {exc}",
+                    reason=result.reason,
+                ))
             finally:
                 self.checking.discard(check_id)
 
-        executor = getattr(self, "_vod_check_executor", None)
+        executor = self._shared_executor
         if executor is None:
             workers = max(1, self.app.settings.recheck_workers)
             executor = ThreadPoolExecutor(max_workers=workers)
-            self._vod_check_executor = executor
+            self._shared_executor = executor
         executor.submit(run)
+
+    def get_resolve_results(self, limit: int = 0) -> list[VodResolveResult]:
+        """Preluă rezultatele rezoluțiilor individuale din coada internă.
+
+        `limit=0` = toate rezultatele disponibile; `limit>0` = maximum `limit` rezultate.
+        Rezultatele preluate sunt eliminate din coadă (consum unic).
+        """
+        results: list[VodResolveResult] = []
+        while True:
+            try:
+                r = self._resolve_results.get_nowait()
+            except queue.Empty:
+                break
+            results.append(r)
+            if limit > 0 and len(results) >= limit:
+                break
+        return results
 
     def get_vod_check_results(self, limit: int = 0) -> list[VodCheckResult]:
         """Preluă rezultatele verificărilor HTTP VOD din coada internă (FAZA 3D).
@@ -585,7 +647,6 @@ class TvTunDriver:
         # marchează in-flight ca (entry_key, prog_id)
         self.checking.update(f"{key}:{item.prog_id}" for key, item in items)
         timeout = self.app.settings.recheck_timeout_s
-        workers = self.app.settings.recheck_workers
         results = self._results
 
         def one(item: tuple[str, object]) -> tuple[str, str | None, CheckResult]:
@@ -593,9 +654,13 @@ class TvTunDriver:
             return key, vod.prog_id, check_stream(vod.stream_url, vod.referer, timeout)
 
         def run() -> None:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for outcome in pool.map(one, items):
-                    results.put(outcome)
+            executor = getattr(self, "_shared_executor", None)
+            if executor is None:
+                workers = max(1, self.app.settings.recheck_workers)
+                executor = ThreadPoolExecutor(max_workers=workers)
+                self._shared_executor = executor
+            for outcome in executor.map(one, items):
+                results.put(outcome)
 
         threading.Thread(target=run, name="tvtun-vod-check", daemon=True).start()
 
@@ -606,7 +671,6 @@ class TvTunDriver:
             return
         self.checking.update(key for key, _u, _r in items)
         timeout = self.app.settings.recheck_timeout_s
-        workers = self.app.settings.recheck_workers
         results = self._results
 
         def one(item: tuple[str, str, str]) -> tuple[str, str | None, CheckResult]:
@@ -614,9 +678,13 @@ class TvTunDriver:
             return key, None, check_stream(url, referer, timeout)
 
         def run() -> None:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for outcome in pool.map(one, items):
-                    results.put(outcome)
+            executor = getattr(self, "_shared_executor", None)
+            if executor is None:
+                workers = max(1, self.app.settings.recheck_workers)
+                executor = ThreadPoolExecutor(max_workers=workers)
+                self._shared_executor = executor
+            for outcome in executor.map(one, items):
+                results.put(outcome)
 
         threading.Thread(target=run, name="tvtun-check", daemon=True).start()
 
@@ -627,6 +695,7 @@ class TvTunDriver:
             except queue.Empty:
                 return
             self._check_finished(key, prog_id, result)
+
 
     def _check_finished(self, key: str, prog_id: str | None, result: CheckResult) -> None:
         # VOD check
