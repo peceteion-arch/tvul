@@ -1,0 +1,177 @@
+# FAZA 3B — Rezoluție Chrome țintită pentru un singur VOD
+
+## ROL
+
+Acționează ca un senior Python developer. Analizează arhitectura existentă înainte de orice modificare.
+
+Lucrează strict pe repository-ul `peceteion-arch/tvul`, branch `main`.
+
+## CONTEXT
+
+Până acum avem:
+
+- FAZA 1: model și persistență individuală pentru `TvTunItem`.
+- FAZA 2: verificare HTTP individuală pentru fiecare VOD.
+- FAZA 3A: verificările VOD respectă `settings.recheck_workers`.
+
+
+Browserul TvTun există deja și acceptă:
+
+`scan_tvtun_tab(..., resolve_ids=...)`
+
+Metoda `_scan_tvtun_tab()` din `tvtester/sources/tvtun.py` poate rezolva anumite programe VOD după `prog_id`.
+
+## OBIECTIVUL FAZEI 3B
+
+Pregătește și testează un mecanism controlat prin care `TvTunDriver` poate solicita o rezoluție Chrome pentru un singur VOD, fără să rezolve toate programele canalului.
+
+În această fază construim doar infrastructura de rezoluție țintită.
+
+NU implementa încă automatizarea completă a repair-ului.
+
+## 1. INSPECȚIE OBLIGATORIE
+
+Citește integral și urmărește fluxurile relevante din:
+
+- `tvtester/ui/tvtun_driver.py`
+- `tvtester/sources/tvtun.py`
+- `tvtester/browser.py`
+- `tvtester/engine/core.py`
+- `tvtester/catalog/tvtun_store.py`
+- `tests/test_tvtun_vod_check.py`
+
+Verifică exact:
+
+1. Semnătura publică `scan_tvtun_tab`.
+2. Cum ajunge `resolve_ids` în `_scan_tvtun_tab`.
+3. Cum este identificat rezultatul pentru fiecare `prog_id`.
+4. Cum este returnat rezultatul VOD.
+5. Cum este închis tabul temporar.
+6. Cum sunt protejate taburile manuale.
+7. Cum gestionează driverul actual `self.slots` și `_harvest()`.
+
+Nu presupune că funcțiile fac ceea ce sugerează numele. Confirmă în cod.
+
+## 2. IMPLEMENTARE
+
+Adaugă în `TvTunDriver` o metodă privată pentru lansarea unei rezoluții VOD țintite.
+
+Metoda trebuie să primească:
+
+- `entry` — canalul TvTun;
+- `prog_id` — identificatorul programului.
+
+Aceasta trebuie să solicite browserului:
+
+`scan_tvtun_tab(entry.url, timeout, (prog_id,), entry.resolve_first)`
+
+Respectă semnătura reală găsită în cod.
+
+Cerințe:
+
+- transmite exact un singur `prog_id`;
+- nu solicită rezolvarea tuturor programelor;
+- folosește infrastructura browserului existentă;
+- folosește `self.app.safe(...)`;
+- nu creează un al doilea browser sau un al doilea Playwright;
+- nu deschide manual taburi direct din driver;
+- păstrează mecanismul existent `ScanSlot` / `self.slots` dacă este compatibil cu această operație;
+- nu permite două capturi Chrome simultane;
+- nu afectează scanările manuale sau scanările programate existente.
+
+Dacă arhitectura `self.slots` nu permite în siguranță această operație fără modificări mai ample, OPREȘTE-TE și raportează problema. Nu forța implementarea.
+
+## 3. IZOLAREA REZULTATULUI
+
+În această fază, rezultatul rezoluției trebuie doar să poată fi identificat și asociat cu:
+
+- cheia canalului;
+- `prog_id` solicitat;
+- rezultatul VOD returnat de browser.
+
+Nu modifica încă streamul salvat în `TvTunItem`.
+
+Nu modifica:
+
+- `stream_url`;
+- `referer`;
+- `resolved_at`;
+- `status`;
+- `attempts`;
+- `giveups`;
+- `errors`;
+- `refresh_due`;
+- `next_check`.
+
+Nu salva automat URL-ul nou în `tvtun.json`.
+
+## 4. REGULI STRICTE
+
+Nu implementa:
+
+- declanșarea automată la ST_DEAD;
+- repair automat;
+- verificarea HTTP a URL-ului nou;
+- retry Chrome;
+- backoff Chrome;
+- circuit breaker nou;
+- setări noi;
+- câmpuri noi în `TvTunItem`;
+- modificări în `recheck.py`;
+- modificări în `Monitor`;
+- modificări în `settings.py`;
+- UI nou;
+- butoane noi.
+
+Nu modifica fluxul LIVE.
+
+Nu modifica logica de verificare HTTP VOD din FAZA 3A.
+
+Nu schimba comportamentul scanărilor manuale.
+
+## 5. TESTE
+
+Adaugă teste unitare cu mock, fără Chrome real și fără request-uri reale.
+
+Testează cel puțin:
+
+1. Rezoluția transmite un singur `prog_id`.
+2. URL-ul canalului și `resolve_first` sunt transmise corect.
+3. Rezultatul păstrează asocierea canal + `prog_id`.
+4. Nu se lansează o a doua captură cât timp există deja una activă.
+5. Rezoluția nu modifică starea sau URL-ul itemului salvat.
+6. O eroare la lansare nu lasă un slot blocat.
+7. Fluxul existent de scanare manuală și cel programat nu sunt afectate.
+
+Dacă un test necesită schimbarea arhitecturii, explică înainte de implementare.
+
+## 6. VALIDARE
+
+Rulează:
+
+`pytest -q`
+
+Verifică și testele existente pentru browser, TvTun și monitorizare.
+
+Nu accepta regresii.
+
+## 7. RAPORT FINAL
+
+Raportează:
+
+1. Fișiere inspectate.
+2. Fișiere modificate.
+3. Funcțiile noi/modificate.
+4. Cum este transmis un singur `prog_id`.
+5. Cum este prevenită o captură Chrome simultană.
+6. Cum este asociat rezultatul cu acel program.
+7. Confirmă că datele persistate nu sunt modificate.
+8. Testele noi și rezultatul lor.
+9. Rezultatul complet `pytest -q`.
+10. Commit hash.
+
+## STOP
+
+Oprește-te după FAZA 3B.
+
+Nu începe repair-ul automat. Așteaptă revizuirea codului și aprobarea următoarei faze.
