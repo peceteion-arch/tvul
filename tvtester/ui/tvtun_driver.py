@@ -102,11 +102,22 @@ class TvTunDriver:
         self._vod_check_results: "queue.Queue[VodCheckResult]" = queue.Queue()
         self._shared_executor: ThreadPoolExecutor | None = None
         self._executor_lock = threading.Lock()
+        self._driver_active = True
         self._next_manual_start = 0.0
         self._after_id = None
         self._last_save = time.monotonic()
         self._announced_pause = 0.0
         self._net_warned = False
+
+    def _get_shared_executor(self) -> ThreadPoolExecutor:
+        """Returnează un executor partajat, creat lazy și thread-safe."""
+        with self._executor_lock:
+            if not self._driver_active:
+                raise RuntimeError("Driverul a fost oprit, nu se poate crea executorul.")
+            if self._shared_executor is None or getattr(self._shared_executor, "_shutdown", False):
+                workers = max(1, self.app.settings.recheck_workers)
+                self._shared_executor = ThreadPoolExecutor(max_workers=workers)
+            return self._shared_executor
 
     def _get_shared_executor(self) -> ThreadPoolExecutor:
         """Returnează un executor partajat, creat lazy și thread-safe."""
@@ -121,23 +132,36 @@ class TvTunDriver:
                 self._shared_executor = ThreadPoolExecutor(max_workers=workers)
             return self._shared_executor
 
+    def _submit_shared_check(self, task_id: str, func, *args) -> bool:
+        """Submit atomic thread-safe în executorul partajat, protejat de stop()."""
+        with self._executor_lock:
+            if not self._driver_active:
+                return False
+
+            executor = self._get_shared_executor()
+            executor.submit(func, *args)
+            return True
+
     @property
     def enabled(self) -> bool:
         return bool(self.app.settings.tvtun_monitor_enabled)
 
     def start(self) -> None:
         """Bucla rulează mereu (scanările manuale au nevoie de ea); partea programată depinde de `enabled`."""
+        self._driver_active = True
         if self._after_id is None:
             self._after_id = self.app.root.after(1500, self._tick)
 
     def stop(self) -> None:
+        self._driver_active = False
         if self._after_id is not None:
             self.app.root.after_cancel(self._after_id)
             self._after_id = None
         self.cancel_all()
-        if self._shared_executor:
-            self._shared_executor.shutdown(wait=False)
-            self._shared_executor = None
+        with self._executor_lock:
+            if self._shared_executor:
+                self._shared_executor.shutdown(wait=False)
+                self._shared_executor = None
         self.flush(force=True)
 
     def set_enabled(self, on: bool) -> None:
@@ -639,58 +663,56 @@ class TvTunDriver:
         self._spawn_vod_checks(vod_due)
 
     def _spawn_check(self, entry: TvTunEntry) -> None:
-        self._spawn_checks([entry])
+        self._submit_shared_check(entry.key, self._do_spawn_check, entry.key, entry.live_url, entry.live_referer)
+
+    def _do_spawn_check(self, key: str, url: str, referer: str) -> None:
+        timeout = self.app.settings.recheck_timeout_s
+        try:
+            res = check_stream(url, referer, timeout)
+            self._results.put((key, None, res))
+        except Exception:
+            self._results.put((key, None, CheckResult(ST_ERROR, "eroare la verificare", 0)))
+        finally:
+            self.checking.discard(key)
 
     def _spawn_vod_check(self, key: str, item) -> None:
         """Pornește verificarea unui singur item VOD (folositorii: teste / interfețe)."""
         self._spawn_vod_checks([(key, item)])
 
     def _spawn_vod_checks(self, due: list[tuple[str, object]]) -> None:
-        """Rulează verificările VOD datorate într-un pool cu `recheck_workers` thread-uri,
-        exact ca fluxul LIVE. Păstrează forma rezultatului `(key, prog_id, CheckResult)`."""
+        """Rulează verificările VOD datorate în executorul partajat."""
         items = [(key, item) for key, item in due
                  if item.stream_url and f"{key}:{item.prog_id}" not in self.checking]
         if not items:
             return
-        # marchează in-flight ca (entry_key, prog_id)
-        self.checking.update(f"{key}:{item.prog_id}" for key, item in items)
+
         timeout = self.app.settings.recheck_timeout_s
-        results = self._results
-        executor = self._get_shared_executor()
+        for key, vod in items:
+            check_id = f"{key}:{vod.prog_id}"
+            self.checking.add(check_id)
+            if not self._submit_shared_check(check_id, self._do_spawn_vod_check, key, vod, timeout):
+                self.checking.discard(check_id)
 
-        def run() -> None:
-            for key, vod in items:
-                try:
-                    res = check_stream(vod.stream_url, vod.referer, timeout)
-                    results.put((key, vod.prog_id, res))
-                except Exception:
-                    results.put((key, vod.prog_id, CheckResult(ST_ERROR, "eroare la verificare", 0)))
-                finally:
-                    self.checking.discard(f"{key}:{vod.prog_id}")
-
-        executor.submit(run)
+    def _do_spawn_vod_check(self, key: str, vod, timeout: float) -> None:
+        try:
+            res = check_stream(vod.stream_url, vod.referer, timeout)
+            self._results.put((key, vod.prog_id, res))
+        except Exception:
+            self._results.put((key, vod.prog_id, CheckResult(ST_ERROR, "eroare la verificare", 0)))
+        finally:
+            self.checking.discard(f"{key}:{vod.prog_id}")
 
     def _spawn_checks(self, entries: list[TvTunEntry]) -> None:
         items = [(e.key, e.live_url, e.live_referer) for e in entries
                  if e.live_url and e.key not in self.checking]
         if not items:
             return
-        self.checking.update(key for key, _u, _r in items)
+
         timeout = self.app.settings.recheck_timeout_s
-        results = self._results
-        executor = self._get_shared_executor()
-
-        def run() -> None:
-            for key, url, referer in items:
-                try:
-                    res = check_stream(url, referer, timeout)
-                    results.put((key, None, res))
-                except Exception:
-                    results.put((key, None, CheckResult(ST_ERROR, "eroare la verificare")))
-                finally:
-                    self.checking.discard(key)
-
-        executor.submit(run)
+        for key, url, referer in items:
+            self.checking.add(key)
+            if not self._submit_shared_check(key, self._do_spawn_check, key, url, referer):
+                self.checking.discard(key)
 
     def _drain_checks(self) -> None:
         while True:

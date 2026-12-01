@@ -49,6 +49,8 @@ def _make_driver():
     driver._resolve_results = Queue()
     driver._vod_check_results = Queue()
     driver._shared_executor = None
+    driver._executor_lock = threading.Lock()
+    driver._driver_active = True
     driver._after_id = None
     driver._next_manual_start = 0.0
     driver._last_save = time.monotonic()

@@ -1,0 +1,208 @@
+# FAZA 3D.2.2 — FIX FINAL: ATOMIC SUBMIT/SHUTDOWN + TESTE DETERMINISTE
+
+Continuă de la codul actual din `main`, commit `c148d68362274780f69fb0b86d1206e803fb286d`.
+
+Nu începe FAZA 3E.
+
+## 1. Problema principală: submit și shutdown nu sunt sincronizate
+
+În implementarea actuală, `_executor_lock` protejează crearea executorului, dar nu protejează operația completă:
+
+- obținerea executorului;
+- submit-ul task-ului;
+- shutdown-ul executorului.
+
+În consecință, `stop()` poate închide executorul între obținerea referinței și `executor.submit(run)`.
+
+Corectează această cursă.
+
+Vreau un mecanism centralizat, de exemplu:
+
+- `_submit_shared_check(...)`;
+- sau un echivalent clar și minimal.
+
+**Obținerea executorului și submit-ul trebuie să fie atomice față de `stop()`.**
+
+Folosește același lock pentru:
+- verificarea stării lifecycle;
+- obținerea/crearea executorului;
+- submit-ul task-ului;
+- tranziția către shutdown.
+
+Nu ține lock-ul în timpul executării `check_stream()`.
+
+## 2. Lifecycle explicit
+
+Introdu o stare clară care să distingă:
+
+- driver activ și acceptă verificări;
+- driver oprit și nu acceptă verificări;
+- driver repornit și acceptă din nou verificări.
+
+Comportamentul obligatoriu:
+
+```text
+Driver inițializat
+    ↓
+Acceptă verificări
+    ↓
+Executor #1 creat lazy
+    ↓
+stop()
+    ↓
+Nu mai acceptă submit-uri
+    ↓
+Executor #1 shutdown
+    ↓
+start()
+    ↓
+Acceptă din nou verificări
+    ↓
+Executor #2 creat lazy
+```
+
+Nu permite ca un callback întârziat sau un thread existent să recreeze executorul după `stop()`.
+
+Dacă submit-ul pierde cursa cu `stop()`:
+- nu propaga `RuntimeError` necontrolat;
+- returnează un rezultat controlat;
+- eliberează corect identificatorul din `checking`;
+- nu publica un rezultat fals de succes sau `ST_ERROR` pentru o verificare care nu a pornit.
+
+Nu schimba semantica rezultatelor workerelor care chiar au pornit.
+
+## 3. Toate cele trei fluxuri trebuie centralizate
+
+Verifică și corectează efectiv:
+
+- `_spawn_checks()` — LIVE;
+- `_spawn_vod_checks()` — VOD periodic;
+- `_spawn_vod_check_from_resolve()` — VOD resolved.
+
+Niciunul nu trebuie să facă direct `executor.submit()` în afara mecanismului comun.
+
+Nu crea executori în thread-uri intermediare.
+
+Toate verificările HTTP trebuie să respecte aceeași limită globală `recheck_workers`.
+
+## 4. Curățarea checking
+
+Verifică atent toate traseele:
+
+- submit reușit;
+- submit respins pentru că driverul este oprit;
+- excepție în `check_stream()`;
+- anulare;
+- shutdown concurent.
+
+Nu trebuie să rămână identificatori blocați în `checking`.
+
+Nu elimina un identificator aparținând unei verificări diferite.
+
+## 5. Teste deterministe obligatorii
+
+Modifică `tests/test_tvtun_http_integration.py`.
+
+Nu folosi `time.sleep()` ca mecanism de sincronizare. Folosește `threading.Event`, `Barrier` sau primitive echivalente.
+
+### Test A — atomicitate submit/stop
+
+Simulează controlat concurența dintre submit și `stop()`.
+
+Demonstrează că:
+- task-ul fie este acceptat înainte de shutdown;
+- fie este respins controlat după oprire;
+- nu există `RuntimeError` necontrolat;
+- `checking` nu rămâne blocat.
+
+### Test B — submit după stop
+
+1. Creează executorul.
+2. Apelează `stop()`.
+3. Încearcă să programezi efectiv o verificare prin mecanismul driverului.
+4. Confirmă că verificarea este respinsă controlat.
+5. Confirmă că nu se creează un executor nou până la `start()`.
+
+### Test C — restart pe același obiect
+
+Folosește exact același `TvTunDriver`.
+
+Demonstrează:
+
+- executorul #1 este shutdown;
+- `start()` reactivează acceptarea verificărilor;
+- următoarea verificare creează executorul #2;
+- executorul #2 este diferit de executorul #1;
+- verificarea poate fi executată cu succes.
+
+Nu crea `driver2`.
+
+### Test D — concurență globală workers=1
+
+Pornește simultan:
+- un check LIVE sau VOD periodic;
+- un check VOD resolved.
+
+Blochează primul worker prin Event și demonstrează că al doilea nu intră în `check_stream()` până când primul nu este eliberat.
+
+### Test E — concurență globală workers=2
+
+Demonstrează că două verificări din fluxuri diferite pot intra simultan în `check_stream()`, dar nu se depășește limita de două.
+
+### Test F — race la crearea lazy
+
+Mai multe thread-uri solicită simultan executorul.
+
+Confirmă că toate folosesc aceeași instanță și nu se creează executori multipli.
+
+### Test G — excepție worker
+
+Păstrează verificările pentru:
+- `ST_ERROR`;
+- eliberarea `checking`;
+- executorul rămâne utilizabil;
+- următoarea verificare funcționează.
+
+### Test H — regresie canal șters
+
+Păstrează protecția existentă pentru canal șters înainte de finalizarea verificării.
+
+## 6. Nu modifica
+
+În această fază nu modifica:
+
+- `tvtester/recheck.py`;
+- `tvtester/catalog/monitor.py`;
+- `tvtester/catalog/tvtun_store.py`;
+- rezoluția Chrome / Playwright;
+- `apply_scan()`;
+- persistarea URL-ului;
+- retry/repair;
+- logica de catalog;
+- UI, exceptând strict ceea ce este necesar.
+
+Nu începe FAZA 3E.
+
+## 7. Validare
+
+Rulează:
+
+```bash
+pytest -q tests/test_tvtun_http_integration.py
+pytest -q
+```
+
+Verifică explicit că testele noi nu folosesc `time.sleep()` pentru sincronizare.
+
+Raportează:
+1. Fișierele modificate.
+2. Modificările production efective.
+3. Cum este sincronizat atomic submit-ul cu shutdown-ul.
+4. Cum funcționează stop/start pe același driver.
+5. Cum este curățat `checking` la submit respins.
+6. Testele noi și rezultatele exacte.
+7. Confirmarea că nu ai modificat componentele interzise.
+
+Nu declara faza finalizată dacă testele cerute lipsesc sau dacă lifecycle-ul nu este demonstrat.
+
+După implementare, oprește-te și așteaptă review-ul GitHub. Nu începe FAZA 3E.
