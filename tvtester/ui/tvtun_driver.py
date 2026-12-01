@@ -109,38 +109,51 @@ class TvTunDriver:
         self._announced_pause = 0.0
         self._net_warned = False
 
-    def _get_shared_executor(self) -> ThreadPoolExecutor:
-        """Returnează un executor partajat, creat lazy și thread-safe."""
-        with self._executor_lock:
-            if not self._driver_active:
-                raise RuntimeError("Driverul a fost oprit, nu se poate crea executorul.")
-            if self._shared_executor is None or getattr(self._shared_executor, "_shutdown", False):
-                workers = max(1, self.app.settings.recheck_workers)
-                self._shared_executor = ThreadPoolExecutor(max_workers=workers)
-            return self._shared_executor
+    # ---------- executorul partajat al verificărilor HTTP ----------
+    #
+    # TOATE verificările (LIVE, VOD periodic, VOD rezolvat) trec EXCLUSIV prin `_submit_shared_check`,
+    # deci `recheck_workers` e o limită globală. Starea ciclului de viață (`_driver_active`,
+    # `_shared_executor`) se modifică doar sub `_executor_lock`. Lock-ul NU e reentrant, intenționat:
+    # `_get_shared_executor()` îl ia singur, `_get_shared_executor_locked()` îl presupune deținut.
 
     def _get_shared_executor(self) -> ThreadPoolExecutor:
-        """Returnează un executor partajat, creat lazy și thread-safe."""
-        if not hasattr(self, "_executor_lock"):
-            self._executor_lock = threading.Lock()
-        if not hasattr(self, "_shared_executor"):
-            self._shared_executor = None
-
+        """Executorul partajat, creat lazy și thread-safe (o singură instanță)."""
         with self._executor_lock:
-            if self._shared_executor is None or getattr(self._shared_executor, "_shutdown", False):
-                workers = max(1, self.app.settings.recheck_workers)
-                self._shared_executor = ThreadPoolExecutor(max_workers=workers)
-            return self._shared_executor
+            return self._get_shared_executor_locked()
+
+    def _get_shared_executor_locked(self) -> ThreadPoolExecutor:
+        """Doar cu `_executor_lock` deja deținut."""
+        if self._shared_executor is None:
+            workers = max(1, int(self.app.settings.recheck_workers))
+            self._shared_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tvtun-check")
+        return self._shared_executor
 
     def _submit_shared_check(self, task_id: str, func, *args) -> bool:
-        """Submit atomic thread-safe în executorul partajat, protejat de stop()."""
+        """Trimite `func(*args)` în executorul partajat, atomic față de `stop()`.
+
+        True = acceptat. False = respins (driver oprit sau submit eșuat): apelantul își scoate singur
+        `task_id` din `checking`, fără să publice vreun rezultat pentru o verificare care nu a pornit.
+        Lock-ul se ține doar cât durează submit-ul, niciodată cât rulează task-ul.
+        """
+        failure: Exception | None = None
         with self._executor_lock:
             if not self._driver_active:
                 return False
+            try:
+                future = self._get_shared_executor_locked().submit(func, *args)
+            except Exception as exc:  # noqa: BLE001 - RuntimeError (închis) sau «can't start new thread»
+                failure = exc
+        if failure is not None:
+            self.app.log_line(Kind.WARNING, f"TvTun: nu pot porni verificarea {task_id}: {failure}")
+            return False
 
-            executor = self._get_shared_executor()
-            executor.submit(func, *args)
-            return True
+        def _release_if_cancelled(done) -> None:
+            # un task anulat la stop() nu va rula niciodată, deci nu-și va elibera singur id-ul
+            if done.cancelled():
+                self.checking.discard(task_id)
+
+        future.add_done_callback(_release_if_cancelled)
+        return True
 
     @property
     def enabled(self) -> bool:
@@ -148,20 +161,25 @@ class TvTunDriver:
 
     def start(self) -> None:
         """Bucla rulează mereu (scanările manuale au nevoie de ea); partea programată depinde de `enabled`."""
-        self._driver_active = True
+        with self._executor_lock:
+            self._driver_active = True
         if self._after_id is None:
             self._after_id = self.app.root.after(1500, self._tick)
 
     def stop(self) -> None:
-        self._driver_active = False
+        # Starea ciclului de viață se schimbă atomic, sub același lock ca submit-ul: după acest bloc
+        # niciun submit nu mai poate ajunge la executorul vechi, iar unul nou nu se mai creează.
+        with self._executor_lock:
+            self._driver_active = False
+            executor, self._shared_executor = self._shared_executor, None
         if self._after_id is not None:
             self.app.root.after_cancel(self._after_id)
             self._after_id = None
         self.cancel_all()
-        with self._executor_lock:
-            if self._shared_executor:
-                self._shared_executor.shutdown(wait=False)
-                self._shared_executor = None
+        if executor is not None:
+            # Verificările încă în coadă se anulează (altfel procesul rămâne agățat la ieșire cât timp
+            # se golește coada); cele deja pornite se termină singure, au timeout.
+            executor.shutdown(wait=False, cancel_futures=True)
         self.flush(force=True)
 
     def set_enabled(self, on: bool) -> None:
@@ -373,21 +391,30 @@ class TvTunDriver:
 
             del self.slots[key]
 
-            if slot.individual:
-                if slot.future.done():
-                    self._resolve_finished(key, slot)
-                else:
-                    # Timeout local: Future încă rulează
-                    cancelled = slot.future.cancel()
-                    if cancelled:
-                        self._resolve_cancelled(key, slot)
-                    else:
-                        self._resolve_timed_out(key, slot)
+            try:
+                self._finish_slot(key, slot)
+            except Exception as exc:  # noqa: BLE001 - un slot care nu se poate procesa nu are voie să lase blocaje
+                # Fără asta, un `inflight` rămas în Monitor ar opri pentru totdeauna capturile automate.
+                self.monitor.inflight.discard(key)
+                self.dirty = True
+                self.app.log_line(Kind.ERROR, f"TvTun: eroare la procesarea scanării «{key}»: {exc}")
+
+    def _finish_slot(self, key: str, slot: ScanSlot) -> None:
+        if slot.individual:
+            if slot.future.done():
+                self._resolve_finished(key, slot)
             else:
-                # Scanare normală: comportamentul rămâne neschimbat
-                if not slot.future.done():
-                    slot.future.cancel()
-                self._scan_finished(key, slot)
+                # Timeout local: Future încă rulează
+                cancelled = slot.future.cancel()
+                if cancelled:
+                    self._resolve_cancelled(key, slot)
+                else:
+                    self._resolve_timed_out(key, slot)
+        else:
+            # Scanare normală: comportamentul rămâne neschimbat
+            if not slot.future.done():
+                slot.future.cancel()
+            self._scan_finished(key, slot)
 
     def _resolve_cancelled(self, key: str, slot: ScanSlot) -> None:
         entry = self.store.get(key)
@@ -524,7 +551,8 @@ class TvTunDriver:
             finally:
                 self.checking.discard(check_id)
 
-        self._get_shared_executor().submit(run)
+        if not self._submit_shared_check(check_id, run):
+            self.checking.discard(check_id)
 
     def get_resolve_results(self, limit: int = 0) -> list[VodResolveResult]:
         """Preluă rezultatele rezoluțiilor individuale din coada internă.
@@ -639,13 +667,19 @@ class TvTunDriver:
     # ---------- verificări HTTP (canale LIVE) ----------
 
     def _schedule_checks(self) -> None:
-        busy = self.checking | {key for key, _ids in self.manual_queue} | set(self.slots)
+        # Un worker face put(rezultat) și abia apoi discard(id). Luăm deci instantaneul `checking`
+        # ÎNAINTE să consumăm rezultatele: orice id absent din el are rezultatul deja în coadă, iar
+        # aplicându-l acum canalul nu mai apare «datorat» (altfel s-ar verifica a doua oară).
+        in_flight = set(self.checking)
+        self._drain_checks()
+        busy = in_flight | {key for key, _ids in self.manual_queue} | set(self.slots)
 
         # LIVE checks
         due = self.monitor.due_checks(self.store.entries, self.store, exclude=busy, limit=MAX_CHECKS_PER_TICK)
 
         # VOD checks
         vod_due = self.monitor.due_vod_items(self.store.entries, self.store, exclude=busy, limit=MAX_CHECKS_PER_TICK)
+        vod_due = [(key, item) for key, item in vod_due if f"{key}:{item.prog_id}" not in in_flight]
 
         live: list[TvTunEntry] = []
         for key in due:
@@ -663,7 +697,9 @@ class TvTunDriver:
         self._spawn_vod_checks(vod_due)
 
     def _spawn_check(self, entry: TvTunEntry) -> None:
-        self._submit_shared_check(entry.key, self._do_spawn_check, entry.key, entry.live_url, entry.live_referer)
+        """Verificarea unui canal LIVE de după scanare. Trece prin `_spawn_checks`, deci cheia e în
+        `checking` cât durează verificarea (altfel planificatorul ar porni o a doua captură în paralel)."""
+        self._spawn_checks([entry])
 
     def _do_spawn_check(self, key: str, url: str, referer: str) -> None:
         timeout = self.app.settings.recheck_timeout_s
@@ -708,7 +744,6 @@ class TvTunDriver:
         if not items:
             return
 
-        timeout = self.app.settings.recheck_timeout_s
         for key, url, referer in items:
             self.checking.add(key)
             if not self._submit_shared_check(key, self._do_spawn_check, key, url, referer):
@@ -720,8 +755,11 @@ class TvTunDriver:
                 key, prog_id, result = self._results.get_nowait()
             except queue.Empty:
                 return
-            self._check_finished(key, prog_id, result)
-
+            try:
+                self._check_finished(key, prog_id, result)
+            except Exception as exc:  # noqa: BLE001 - un rezultat defect nu are voie să lase id-ul blocat
+                self.checking.discard(key if prog_id is None else f"{key}:{prog_id}")
+                self.app.log_line(Kind.ERROR, f"TvTun: eroare la procesarea verificării «{key}»: {exc}")
 
     def _check_finished(self, key: str, prog_id: str | None, result: CheckResult) -> None:
         # VOD check

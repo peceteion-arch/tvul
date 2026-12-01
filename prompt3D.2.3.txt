@@ -1,0 +1,148 @@
+# FAZA 3D.2.3 — REPARARE DEADLOCK + CENTRALIZARE COMPLETĂ
+
+Continuă de la actual:
+
+Review-ul independent a identificat un BUG CRITIC în production code.
+
+Nu începe FAZA 3E.
+
+## 1. BUG CRITIC — două definiții `_get_shared_executor()`
+
+În `tvtester/ui/tvtun_driver.py` există două definiții ale metodei `_get_shared_executor()`.
+
+A doua o suprascrie pe prima.
+
+În plus, `_submit_shared_check()` face:
+
+```python
+with self._executor_lock:
+    if not self._driver_active:
+        return False
+
+    executor = self._get_shared_executor()
+    executor.submit(func, *args)
+```
+
+Metoda `_get_shared_executor()` încearcă să obțină același `threading.Lock`.
+
+Rezultatul este DEADLOCK.
+
+### Corectează arhitectura
+
+- Păstrează o singură definiție `_get_shared_executor()`.
+- Nu permite obținerea recursivă a aceluiași lock.
+- Separă clar operațiile care necesită lock de cele care îl presupun deja deținut.
+- Poți utiliza un helper intern `_get_shared_executor_locked()`, apelabil numai când lock-ul este deja deținut.
+- Nu schimba lock-ul în `RLock` doar pentru a masca problema.
+
+## 2. Submit atomic și lifecycle
+
+Centralizează crearea executorului și submit-ul într-un mecanism unic.
+
+`_submit_shared_check()` trebuie să:
+
+- verifice starea driverului;
+- creeze executorul dacă este necesar;
+- execute submit-ul;
+- fie sincronizat atomic cu `stop()`.
+
+Lock-ul nu trebuie ținut în timpul executării task-ului.
+
+`start()` și `stop()` trebuie să modifice starea lifecycle sub același lock.
+
+Nu permite:
+
+- recrearea executorului după stop;
+- submit pe executor shutdown;
+- excepții `RuntimeError` necontrolate;
+- identificatori blocați în `checking`.
+
+## 3. Centralizează toate cele trei fluxuri
+
+În prezent, `_spawn_vod_check_from_resolve()` folosește în continuare:
+
+```python
+self._get_shared_executor().submit(run)
+```
+
+Acest lucru trebuie eliminat.
+
+Următoarele fluxuri trebuie să folosească EXCLUSIV mecanismul comun:
+
+- `_spawn_checks()` — LIVE;
+- `_spawn_vod_checks()` — VOD periodic;
+- `_spawn_vod_check_from_resolve()` — VOD resolved.
+
+Nu trebuie să existe niciun submit direct în afara mecanismului comun.
+
+La submit respins:
+
+- curăță numai identificatorul verificării respective din `checking`;
+- nu publica `ST_ERROR` pentru o verificare care nu a pornit;
+- nu modifica store-ul sau Monitor.
+
+La excepția unui worker pornit:
+
+- păstrează comportamentul `ST_ERROR`;
+- publică rezultatul conform fluxului existent;
+- eliberează identificatorul corespunzător.
+
+## 4. Repară testele reale
+
+Fișierul `tests/test_tvtun_http_integration.py` trebuie să conțină teste care demonstrează efectiv corecțiile.
+
+Nu considera suficiente modificările de fixture.
+
+Teste obligatorii:
+
+1. **Deadlock regression:** executarea `_submit_shared_check()` se termină și task-ul ajunge în worker.
+2. **Atomic submit/stop:** submit-ul și stop-ul concurente nu blochează și nu produc excepții necontrolate.
+3. **Submit după stop:** verificarea este respinsă controlat, fără recrearea executorului.
+4. **Restart:** același obiect `TvTunDriver` este repornit; executorul nou este diferit de cel shutdown.
+5. **workers=1:** LIVE/VOD periodic și VOD resolved respectă limita globală.
+6. **workers=2:** două fluxuri diferite pot executa simultan, fără depășirea limitei.
+7. **Lazy creation race:** thread-urile concurente obțin aceeași instanță.
+8. **Worker exception:** `ST_ERROR`, curățarea `checking` și reutilizarea executorului.
+9. **Canal șters:** păstrează regresia existentă.
+
+Folosește `Event`, `Barrier` sau primitive deterministe echivalente.
+
+Nu utiliza `time.sleep()` pentru sincronizarea testelor noi sau pentru a demonstra că un task s-a terminat.
+
+Nu este obligatoriu să rescrii toate testele istorice care verifică alte comportamente, dar testele noi pentru lifecycle și concurență trebuie să fie deterministe.
+
+## 5. Restricții
+
+Nu modifica:
+
+- `tvtester/recheck.py`;
+- `tvtester/catalog/monitor.py`;
+- `tvtester/catalog/tvtun_store.py`;
+- Chrome / Playwright;
+- rezoluția VOD;
+- `apply_scan()`;
+- persistarea URL-ului;
+- retry/repair.
+
+Nu începe FAZA 3E.
+
+## 6. Validare
+
+Rulează:
+
+```bash
+pytest -q tests/test_tvtun_http_integration.py
+pytest -q
+```
+
+Verifică și raportează:
+
+- numărul definițiilor `_get_shared_executor()`;
+- toate locurile care apelează `executor.submit()`;
+- confirmarea că toate cele trei fluxuri folosesc mecanismul comun;
+- rezultatele exacte ale testelor;
+- confirmarea că testele noi nu folosesc `time.sleep()`.
+
+Nu declara faza finalizată dacă există deadlock, submit direct în vreunul dintre fluxuri sau teste lipsă.
+
+După implementare, oprește-te pentru review independent. Nu continua cu altă fază.

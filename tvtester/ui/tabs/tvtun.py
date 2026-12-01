@@ -57,6 +57,7 @@ class TvTunTab(BaseTab):
         self.scan_button: ttk.Button | None = None
         self.scan_all_button: ttk.Button | None = None
         self.resolve_button: ttk.Button | None = None
+        self._details_key: str | None = None   # canalul ale cărui programe sunt afișate jos
 
     # --------------------------------------------------------
     # UI
@@ -292,13 +293,24 @@ class TvTunTab(BaseTab):
             self.menu.tk_popup(event.x_root, event.y_root)
 
     def _show_details(self) -> None:
-        self.items_tree.delete(*self.items_tree.get_children())
         selected = self._selected()
-        if len(selected) != 1:
+        entry = selected[0] if len(selected) == 1 else None
+
+        # Același canal (refresh de fundal: scanare pornită/terminată, verificare): păstrăm programele
+        # alese de utilizator și poziția de derulare, altfel «Rezolvă streamurile selectate» ar
+        # lucra pe o selecție care a dispărut între timp.
+        keep_ids: tuple[str, ...] = ()
+        scroll = 0.0
+        if entry is not None and entry.key == self._details_key:
+            keep_ids = tuple(self.items_tree.selection())
+            scroll = self.items_tree.yview()[0]
+
+        self.items_tree.delete(*self.items_tree.get_children())
+        if entry is None:
+            self._details_key = None
             self.detail_var.set("Selectează un canal." if not selected else f"{len(selected)} canale selectate.")
             return
-
-        entry = selected[0]
+        self._details_key = entry.key
         lines = [f"{entry.display_name}   ·   {entry.url}"]
         if entry.mode == MODE_LIVE:
             now = f"  ·  acum: {entry.now_time} {entry.now_title}".rstrip() if entry.now_title else ""
@@ -310,10 +322,20 @@ class TvTunTab(BaseTab):
             lines.append(f"Ultima eroare: {entry.last_error}")
         self.detail_var.set("\n".join(lines))
 
-        for index, item in enumerate(entry.items):
+        shown: set[str] = set()
+        for item in entry.items:
+            if item.prog_id in shown:   # iid duplicat = TclError (posibil într-un tvtun.json editat de mână)
+                continue
             stream = f"✓ {humanize_age(item.resolved_at)}" if item.stream_url else "—"
             self.items_tree.insert("", tk.END, iid=item.prog_id, values=(item.time_str, item.title, stream),
-                                   tags=("odd" if index % 2 else "even",))
+                                   tags=("odd" if len(shown) % 2 else "even",))
+            shown.add(item.prog_id)
+
+        keep = [iid for iid in keep_ids if self.items_tree.exists(iid)]
+        if keep:
+            self.items_tree.selection_set(keep)
+        if scroll:
+            self.items_tree.yview_moveto(scroll)
 
     # --------------------------------------------------------
     # adăugare / ștergere
