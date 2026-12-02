@@ -8,8 +8,11 @@ from tvtester import __version__ as SCANNER_VERSION
 
 class PayloadBuilder:
     def __init__(self, scan_id: Optional[str] = None):
-        if scan_id is not None and not isinstance(scan_id, str):
-            raise TypeError("scan_id must be a string")
+        if scan_id is not None:
+            if not isinstance(scan_id, str):
+                raise TypeError("scan_id must be a string")
+            if not scan_id.strip():
+                raise ValueError("scan_id cannot be empty or blank")
         self.scan_id = scan_id or str(uuid.uuid4())
         self.schema_version = 1
         self.started_at: Optional[datetime] = None
@@ -18,9 +21,13 @@ class PayloadBuilder:
         self.channels: List[Dict[str, Any]] = []
 
     def set_source(self, key: str, name: str, source_type: str):
-        if not key or not name or not source_type:
-            raise ValueError("Source key, name and type are required.")
-        self.source = {"key": key, "name": name, "type": source_type}
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Source key must be a non-empty string.")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Source name must be a non-empty string.")
+        if not isinstance(source_type, str) or not source_type.strip():
+            raise ValueError("Source type must be a non-empty string.")
+        self.source = {"key": key.strip(), "name": name.strip(), "type": source_type.strip()}
 
     def _validate_datetime(self, dt: datetime, name: str):
         if not isinstance(dt, datetime):
@@ -48,7 +55,7 @@ class PayloadBuilder:
             raise ValueError("Canal invalid: cheie sau nume lipsă.")
             
         channel_data = {
-            "source_channel_id": entry.key,
+            "source_channel_key": entry.key,
             "name": entry.label,
             "tvg_id": entry.tvg_id,
             "tvg_name": entry.tvg_name,
@@ -61,11 +68,11 @@ class PayloadBuilder:
     def _format_stream(self, s: StreamRecord) -> Dict[str, Any]:
         if not isinstance(s, StreamRecord):
             raise TypeError("stream must be a StreamRecord")
-        if not s.url:
+        if not s.url or not s.url.strip():
             raise ValueError("Stream URL is required")
             
         return {
-            "url": s.url,
+            "url": s.url.strip(),
             "referer": s.referer,
             "status": s.status,
             "detail": s.detail,

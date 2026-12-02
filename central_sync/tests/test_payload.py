@@ -66,8 +66,23 @@ class TestPayloadBuilder(unittest.TestCase):
         payload = self._build_valid_minimal()
         self.assertEqual(len(payload["channels"]), 1)
         ch = payload["channels"][0]
-        self.assertEqual(ch["source_channel_id"], "ch1")
+        self.assertEqual(ch["source_channel_key"], "ch1")
+        self.assertNotIn("source_channel_id", ch)
         self.assertEqual(ch["streams"][0]["url"], "http://stream")
+
+    def test_scan_id_blank_rejected(self):
+        with self.assertRaises(ValueError):
+            PayloadBuilder(scan_id="   ")
+
+    def test_stream_url_blank_rejected(self):
+        with self.assertRaises(ValueError):
+            self.builder.add_channel(self.entry, [StreamRecord(url="   ")])
+
+    def test_source_invalid_types(self):
+        with self.assertRaises(ValueError):
+            self.builder.set_source(123, "name", "type")
+        with self.assertRaises(ValueError):
+            self.builder.set_source("key", None, "type")
 
     def test_optional_fields_absent(self):
         stream = StreamRecord(url="http://s") # referer implicit ""
