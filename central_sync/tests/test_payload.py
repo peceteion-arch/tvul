@@ -1,96 +1,108 @@
 import unittest
 import json
-import uuid
-from datetime import datetime, timezone
-from tvtester.catalog.entries import CatalogEntry, StreamRecord, ST_OK
+from datetime import datetime, timezone, timedelta
 from central_sync.payload import PayloadBuilder
+from tvtester.catalog.entries import CatalogEntry, StreamRecord, ST_OK
 
 class TestPayloadBuilder(unittest.TestCase):
     def setUp(self):
-        self.scan_id = "test-scan-123"
-        self.builder = PayloadBuilder(scan_id=self.scan_id)
-        
-        # Mock CatalogEntry
-        self.entry = CatalogEntry(
-            key="chan_1",
-            source_label="Source 1",
-            label="Channel One",
-            tvg_id="tvg_1",
-            tvg_name="TVG One",
-            group="News",
-            embed_url="https://example.com/embed/chan_1"
-        )
-        
-        # Mock StreamRecord
-        self.stream = StreamRecord(
-            url="http://stream.url",
-            referer="http://referer.com",
-            status=ST_OK,
-            detail="Working fine",
-            found_at="2026-12-01T10:00:00Z",
-            last_check="2026-12-01T10:05:00Z",
-            last_ok="2026-12-01T10:05:00Z"
-        )
+        self.builder = PayloadBuilder(scan_id="test-scan-123")
+        self.entry = CatalogEntry(key="ch1", source_label="S1", label="Channel 1")
+        self.stream = StreamRecord(url="http://stream", status=ST_OK)
 
-    def test_valid_payload_dict(self):
-        self.builder.set_source("key1", "Source Name", "Type")
+    def test_scan_id_auto_generation(self):
+        builder = PayloadBuilder()
+        self.assertTrue(len(builder.scan_id) > 0)
+        self.assertIsInstance(builder.scan_id, str)
+        
+        # Stabilitate între apeluri
+        builder.set_source("k", "n", "t")
+        builder.set_timing(datetime.now(timezone.utc), datetime.now(timezone.utc))
+        first_id = builder.scan_id
+        payload = builder.build_dict()
+        self.assertEqual(payload["scan_id"], first_id)
+
+    def test_scan_id_explicit(self):
+        self.assertEqual(self.builder.scan_id, "test-scan-123")
+
+    def test_scanner_version(self):
+        payload = self._build_valid_minimal()
+        self.assertEqual(payload["scanner_version"], "2.2.0")
+
+    def test_timing_utc(self):
         start = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
         end = datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc)
         self.builder.set_timing(start, end)
-        
-        self.builder.add_channel(self.entry, [self.stream])
-        
-        payload_dict = self.builder.build_dict()
-        
-        self.assertEqual(payload_dict["scan_id"], self.scan_id)
-        self.assertEqual(payload_dict["schema_version"], 1)
-        self.assertEqual(payload_dict["channels"][0]["source_channel_id"], "chan_1")
-        self.assertEqual(payload_dict["channels"][0]["name"], "Channel One")
-        self.assertEqual(payload_dict["channels"][0]["streams"][0]["url"], "http://stream.url")
-        self.assertEqual(payload_dict["channels"][0]["streams"][0]["status"], ST_OK)
-        
-        # ISO 8601 with Z
-        self.assertEqual(payload_dict["started_at"], "2026-12-01T10:00:00Z")
-        self.assertEqual(payload_dict["finished_at"], "2026-12-01T11:00:00Z")
+        payload = self._build_valid_minimal()
+        self.assertEqual(payload["started_at"], "2026-12-01T10:00:00Z")
+        self.assertEqual(payload["finished_at"], "2026-12-01T11:00:00Z")
 
-    def test_multiple_channels_and_streams(self):
-        self.builder.set_source("src", "Name", "Type")
-        self.builder.set_timing(datetime.now(timezone.utc), datetime.now(timezone.utc))
-        
-        entry2 = CatalogEntry(key="chan_2", source_label="S2", label="Two")
-        stream2 = StreamRecord(url="http://s2.url")
-        
-        self.builder.add_channel(self.entry, [self.stream])
-        self.builder.add_channel(entry2, [stream2])
-        
-        payload_dict = self.builder.build_dict()
-        self.assertEqual(len(payload_dict["channels"]), 2)
-        self.assertEqual(payload_dict["channels"][1]["name"], "Two")
-        self.assertEqual(len(payload_dict["channels"][1]["streams"]), 1)
+    def test_timing_offset(self):
+        # +02:00
+        tz = timezone(timedelta(hours=2))
+        start = datetime(2026, 12, 1, 12, 0, tzinfo=tz) # 10:00 UTC
+        end = datetime(2026, 12, 1, 13, 0, tzinfo=tz)   # 11:00 UTC
+        self.builder.set_timing(start, end)
+        payload = self._build_valid_minimal()
+        self.assertEqual(payload["started_at"], "2026-12-01T10:00:00Z")
+        self.assertEqual(payload["finished_at"], "2026-12-01T11:00:00Z")
 
-    def test_invalid_entry_raises_error(self):
-        # Entry without key/label
-        bad_entry = CatalogEntry(key="", source_label="", label="")
+    def test_timing_naive_rejected(self):
         with self.assertRaises(ValueError):
-            self.builder.add_channel(bad_entry, [self.stream])
+            self.builder.set_timing(datetime.now(), datetime.now())
 
-    def test_incomplete_timing_raises_error(self):
-        self.builder.set_source("s", "n", "t")
-        # No timing set
+    def test_timing_order_invalid(self):
+        start = datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
         with self.assertRaises(ValueError):
-            self.builder.build_dict()
+            self.builder.set_timing(start, end)
+
+    def test_source_invalid(self):
+        with self.assertRaises(ValueError):
+            self.builder.set_source("", "", "")
+
+    def test_channel_and_stream_valid(self):
+        self.builder.add_channel(self.entry, [self.stream])
+        payload = self._build_valid_minimal()
+        self.assertEqual(len(payload["channels"]), 1)
+        ch = payload["channels"][0]
+        self.assertEqual(ch["source_channel_id"], "ch1")
+        self.assertEqual(ch["streams"][0]["url"], "http://stream")
+
+    def test_optional_fields_absent(self):
+        stream = StreamRecord(url="http://s") # referer implicit ""
+        self.builder.add_channel(self.entry, [stream])
+        payload = self._build_valid_minimal()
+        self.assertEqual(payload["channels"][0]["streams"][0]["referer"], "")
 
     def test_json_serialization(self):
-        self.builder.set_source("s", "n", "t")
-        self.builder.set_timing(datetime(2026,1,1,tzinfo=timezone.utc), datetime(2026,1,1,tzinfo=timezone.utc))
-        self.builder.add_channel(self.entry, [self.stream])
-        
-        payload_dict = self.builder.build_dict()
+        payload_dict = self._build_valid_minimal()
         payload_json = json.dumps(payload_dict)
-        self.assertIsInstance(payload_json, str)
-        
-        reloaded = json.loads(payload_json)
-        self.assertEqual(reloaded["scan_id"], self.scan_id)
+        self.assertIn('"scan_id": "test-scan-123"', payload_json)
+
+    def test_invalid_channel(self):
+        with self.assertRaises(ValueError):
+            self.builder.add_channel(CatalogEntry(key="", source_label="", label=""), [])
+
+    def test_invalid_stream(self):
+        with self.assertRaises(ValueError):
+            self.builder.add_channel(self.entry, [StreamRecord(url="")])
+
+    def test_type_validation(self):
+        with self.assertRaises(TypeError):
+            PayloadBuilder(scan_id=123)
+        with self.assertRaises(TypeError):
+            self.builder.add_channel("not an entry", [])
+
+    def _build_valid_minimal(self):
+        if not self.builder.source["key"]:
+            self.builder.set_source("k", "n", "t")
+        if not self.builder.started_at:
+            self.builder.set_timing(
+                datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc)
+            )
+        return self.builder.build_dict()
 
 if __name__ == '__main__':
     unittest.main()

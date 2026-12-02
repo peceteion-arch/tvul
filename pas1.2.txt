@@ -1,0 +1,69 @@
+Continuă implementarea existentă din `central_sync/`.
+
+Nu relua proiectul de la zero. Nu modifica scannerul existent.
+
+Am identificat următoarele probleme care trebuie rezolvate:
+
+1. `uuid` este utilizat fără import.
+   - Corectează generarea implicită a scan_id.
+   - Adaugă test pentru PayloadBuilder() fără scan_id.
+   - scan_id trebuie generat o singură dată la inițializare și păstrat la fiecare build.
+
+2. Corectează timestampurile.
+   - Acceptă numai datetime cu timezone explicit.
+   - Convertește timestampurile în UTC.
+   - Serializează corect cu sufix Z.
+   - Respinge datetime naive.
+   - Verifică faptul că finished_at nu este anterior lui started_at.
+
+3. Rezolvă corect identitatea canalului.
+   - Nu prezenta automat CatalogEntry.key drept identificator universal.
+   - Păstrează cheia locală existentă separat, dacă este necesar.
+   - Nu inventa un identificator stabil.
+   - Dacă nu există o identitate sigură pentru canal în cadrul sursei, identifică explicit această limitare și nu transmite o valoare înșelătoare.
+
+4. Completează câmpul scanner_version.
+   - Utilizează numai o versiune definită efectiv în proiect.
+   - Dacă nu există o versiune oficială, nu inventa una.
+   - Documentează modul în care va fi furnizată ulterior.
+
+5. Îmbunătățește validarea:
+   - source key/name/type;
+   - scan_id;
+   - URL stream;
+   - tipurile câmpurilor;
+   - structura canalelor;
+   - timestampuri;
+   - valori opționale.
+
+6. Păstrează separarea dintre:
+   - build_dict(), care returnează dict;
+   - serializarea JSON, care trebuie să fie o operație separată.
+
+7. Completează testele:
+   - generare automată scan_id;
+   - scan_id furnizat explicit;
+   - timestamp UTC;
+   - timestamp cu offset +02:00;
+   - datetime naive respins;
+   - finished_at anterior started_at;
+   - sursă invalidă;
+   - canal invalid;
+   - stream invalid;
+   - câmpuri opționale absente;
+   - mai multe canale și streamuri;
+   - serializare JSON;
+   - stabilitatea scan_id între apelurile build.
+
+RESTRICȚII:
+- Nu modifica fișiere din tvtester/.
+- Nu modifica modelele existente.
+- Nu implementa HTTP.
+- Nu implementa PHP sau SQLite.
+- Nu modifica exportul M3U.
+- Nu introduce dependențe externe.
+- Nu face commit.
+
+Rulează testele noi și testele existente relevante.
+
+La final raportează fișierele modificate și rezultatele testelor. Oprește-te.
