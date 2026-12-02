@@ -14,6 +14,8 @@ class SourceRegistry:
         source_key = adapter.source_key
         if not isinstance(source_key, str) or not source_key.strip():
             raise ValueError("source_key must be a non-empty string without surrounding spaces")
+        if source_key != source_key.strip():
+            raise ValueError(f"source_key cannot have leading or trailing spaces: '{source_key}'")
         
         source_name = adapter.source_name
         if not isinstance(source_name, str) or not source_name.strip():

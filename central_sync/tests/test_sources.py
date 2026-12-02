@@ -18,12 +18,7 @@ class TestSourceRegistry(unittest.TestCase):
         catalog = Catalog()
         stream_store = StreamStore()
         adapter = CanaleTvNetAdapter(catalog, stream_store)
-        
-        # Restore properties that may have been modified by other tests
-        CanaleTvNetAdapter.source_key = property(lambda self: "canale_tv_net")
-        CanaleTvNetAdapter.source_name = property(lambda self: "Canale-TV.net")
-        CanaleTvNetAdapter.source_type = property(lambda self: "website")
-        
+
         self.registry.register(adapter)
         self.assertEqual(len(self.registry), 1)
 
@@ -35,22 +30,37 @@ class TestSourceRegistry(unittest.TestCase):
         adapter1 = CanaleTvNetAdapter(catalog, stream_store)
         adapter2 = TvtunAdapter(tvtun_store)
 
-        # Restore properties for CanaleTvNetAdapter
-        CanaleTvNetAdapter.source_key = property(lambda self: "canale_tv_net")
-        CanaleTvNetAdapter.source_name = property(lambda self: "Canale-TV.net")
-        CanaleTvNetAdapter.source_type = property(lambda self: "website")
-        
-        # Restore properties for TvtunAdapter
-        TvtunAdapter.source_key = property(lambda self: "tvtun")
-        TvtunAdapter.source_name = property(lambda self: "TvTun")
-        TvtunAdapter.source_type = property(lambda self: "website")
-
         self.registry.register(adapter1)
         self.registry.register(adapter2)
 
         self.assertEqual(len(self.registry), 2)
         self.assertIn(adapter1, self.registry.list_adapters())
         self.assertIn(adapter2, self.registry.list_adapters())
+
+    def test_source_key_with_spaces_rejected(self):
+        class PaddedKeyAdapter(BaseSourceAdapter):
+            @property
+            def source_key(self): return " canale_tv_net "
+            @property
+            def source_name(self): return "Padded"
+            @property
+            def source_type(self): return "website"
+            def collect_channels(self): return []
+
+        with self.assertRaises(ValueError):
+            self.registry.register(PaddedKeyAdapter())
+
+        class TrailingSpaceAdapter(BaseSourceAdapter):
+            @property
+            def source_key(self): return "canale_tv_net "
+            @property
+            def source_name(self): return "Trailing"
+            @property
+            def source_type(self): return "website"
+            def collect_channels(self): return []
+
+        with self.assertRaises(ValueError):
+            self.registry.register(TrailingSpaceAdapter())
 
     def test_duplicate_key_rejected(self):
         catalog = Catalog()
@@ -213,9 +223,33 @@ class TestTvtunAdapter(unittest.TestCase):
         self.assertEqual(ce.embed_url, "https://tvtun.com/ch1")
         self.assertEqual(sr_list[0].url, "https://stream.com")
         self.assertEqual(sr_list[0].referer, "https://ref.com")
+        self.assertEqual(sr_list[0].status, "ok")
+        self.assertEqual(sr_list[0].detail, "det")
         self.assertEqual(sr_list[0].found_at, "scan-time")
         self.assertEqual(sr_list[0].last_check, "check-time")
         self.assertEqual(sr_list[0].last_ok, "ok-time")
+
+    def test_status_and_detail_mapping(self):
+        entry = TvTunEntry(key="live2", url="https://tvtun.com/ch2", name="Live2", mode=MODE_LIVE, live_url="https://s.com", live_referer="https://r.com", status="dead", detail="Connection refused", last_scan="ts", last_check="lc", last_ok="lo")
+        self.store.entries.append(entry)
+
+        channels = self.adapter.collect_channels()
+        self.assertEqual(channels[0][1][0].status, "dead")
+        self.assertEqual(channels[0][1][0].detail, "Connection refused")
+
+    def test_tvtun_original_not_modified(self):
+        entry = TvTunEntry(key="live1", url="https://tvtun.com", name="L", mode=MODE_LIVE, live_url="https://s.com")
+        original_mode = entry.mode
+        original_live_url = entry.live_url
+
+        self.store.entries.append(entry)
+        self.adapter.collect_channels()
+
+        now = datetime.now(timezone.utc)
+        self.adapter.build_payload(now - timedelta(hours=1), now)
+
+        self.assertEqual(entry.mode, original_mode)
+        self.assertEqual(entry.live_url, original_live_url)
 
 class TestIsValidHttpUrl(unittest.TestCase):
     def test_valid_url(self):
@@ -228,6 +262,10 @@ class TestIsValidHttpUrl(unittest.TestCase):
 
     def test_invalid_port(self):
         self.assertFalse(is_valid_http_url("https://example.com:99999"))
+        self.assertFalse(is_valid_http_url("https://example.com:0"))
+        self.assertFalse(is_valid_http_url("https://example.com:-1"))
+        self.assertTrue(is_valid_http_url("https://example.com:443"))
+        self.assertTrue(is_valid_http_url("https://example.com:8080"))
 
     def test_malformed_url(self):
         self.assertFalse(is_valid_http_url("https://example.com:notaport"))
@@ -287,8 +325,10 @@ class TestPayloadBuilding(unittest.TestCase):
 
         self.assertEqual(len(payload1["channels"]), 1)
         self.assertEqual(payload1["channels"][0]["source_channel_key"], "c1")
+        self.assertNotIn("t1", [c["source_channel_key"] for c in payload1["channels"]])
         self.assertEqual(len(payload2["channels"]), 1)
         self.assertEqual(payload2["channels"][0]["source_channel_key"], "t1")
+        self.assertNotIn("c1", [c["source_channel_key"] for c in payload2["channels"]])
 
     def test_payload_objects_not_modified(self):
         catalog = Catalog()
@@ -299,12 +339,17 @@ class TestPayloadBuilding(unittest.TestCase):
 
         original_key = entry.key
         original_label = entry.label
-        
+        original_stream = stream_store.get("ch1")
+        original_url = original_stream.url
+        original_referer = original_stream.referer
+
         adapter = CanaleTvNetAdapter(catalog, stream_store)
         adapter.build_payload(self.start, self.now)
 
         self.assertEqual(entry.key, original_key)
         self.assertEqual(entry.label, original_label)
+        self.assertEqual(stream_store.get("ch1").url, original_url)
+        self.assertEqual(stream_store.get("ch1").referer, original_referer)
 
     def test_vod_items_excluded(self):
         tvtun_store = TvTunStore()

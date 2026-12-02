@@ -16,7 +16,7 @@ def is_valid_http_url(url: str) -> bool:
             return False
         if not parsed.hostname:
             return False
-        if parsed.port is not None and parsed.port > 65535:
+        if parsed.port is not None and (parsed.port < 1 or parsed.port > 65535):
             return False
         return True
     except (ValueError, AttributeError):
