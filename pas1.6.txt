@@ -1,0 +1,13 @@
+Finalizează verificarea PASULUI 1. Nu începe PASUL 2.
+
+1. În `central_sync/tests/test_payload.py`, adaugă un test explicit pentru `CatalogEntry(key="   ", ...)`, care trebuie să provoace `ValueError`.
+2. Păstrează toate testele existente.
+3. Execută efectiv:
+   `python -m unittest discover -s central_sync/tests -v`
+4. Raportează numărul exact de teste executate și rezultatul.
+5. Nu modifica alte fișiere.
+6. Nu modifica scannerul existent.
+7. Nu adăuga HTTP, API, PHP, SQLite sau alte funcționalități.
+8. Nu face commit.
+
+Oprește-te după această verificare.

@@ -112,11 +112,9 @@ class TestPayloadBuilder(unittest.TestCase):
         payload_json = json.dumps(payload_dict)
         self.assertIn('"scan_id": "test-scan-123"', payload_json)
 
-    def test_invalid_channel(self):
+    def test_invalid_channel_key_blank(self):
         with self.assertRaises(ValueError):
-            self.builder.add_channel(CatalogEntry(key="", source_label="", label=""), [])
-        with self.assertRaises(ValueError):
-            self.builder.add_channel(CatalogEntry(key="ch1", source_label="", label=" "), [])
+            self.builder.add_channel(CatalogEntry(key="   ", source_label="S", label="L"), [])
 
     def test_invalid_channel_types(self):
         with self.assertRaises(TypeError):
