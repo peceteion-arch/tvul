@@ -238,9 +238,40 @@ class TestTvtunAdapter(unittest.TestCase):
         self.assertEqual(channels[0][1][0].detail, "Connection refused")
 
     def test_tvtun_original_not_modified(self):
-        entry = TvTunEntry(key="live1", url="https://tvtun.com", name="L", mode=MODE_LIVE, live_url="https://s.com")
-        original_mode = entry.mode
-        original_live_url = entry.live_url
+        item = TvTunItem(prog_id="p1", title="Item")
+        entry = TvTunEntry(
+            key="live1",
+            url="https://tvtun.com",
+            name="L",
+            mode=MODE_LIVE,
+            live_url="https://s.com",
+            live_referer="https://r.com",
+            status="ok",
+            detail="det",
+            last_scan="scan",
+            last_check="check",
+            last_ok="ok",
+            enabled=False,
+            recheck_min=5,
+            items=[item]
+        )
+
+        # Salveaza valorile originale
+        orig_key = entry.key
+        orig_url = entry.url
+        orig_name = entry.name
+        orig_display_name = entry.display_name
+        orig_mode = entry.mode
+        orig_live_url = entry.live_url
+        orig_live_referer = entry.live_referer
+        orig_status = entry.status
+        orig_detail = entry.detail
+        orig_last_scan = entry.last_scan
+        orig_last_check = entry.last_check
+        orig_last_ok = entry.last_ok
+        orig_enabled = entry.enabled
+        orig_recheck_min = entry.recheck_min
+        orig_items = [i.to_dict() for i in entry.items]
 
         self.store.entries.append(entry)
         self.adapter.collect_channels()
@@ -248,8 +279,22 @@ class TestTvtunAdapter(unittest.TestCase):
         now = datetime.now(timezone.utc)
         self.adapter.build_payload(now - timedelta(hours=1), now)
 
-        self.assertEqual(entry.mode, original_mode)
-        self.assertEqual(entry.live_url, original_live_url)
+        # Verifică că toate câmpurile au rămas neschimbate
+        self.assertEqual(entry.key, orig_key)
+        self.assertEqual(entry.url, orig_url)
+        self.assertEqual(entry.name, orig_name)
+        self.assertEqual(entry.display_name, orig_display_name)
+        self.assertEqual(entry.mode, orig_mode)
+        self.assertEqual(entry.live_url, orig_live_url)
+        self.assertEqual(entry.live_referer, orig_live_referer)
+        self.assertEqual(entry.status, orig_status)
+        self.assertEqual(entry.detail, orig_detail)
+        self.assertEqual(entry.last_scan, orig_last_scan)
+        self.assertEqual(entry.last_check, orig_last_check)
+        self.assertEqual(entry.last_ok, orig_last_ok)
+        self.assertEqual(entry.enabled, orig_enabled)
+        self.assertEqual(entry.recheck_min, orig_recheck_min)
+        self.assertEqual([i.to_dict() for i in entry.items], orig_items)
 
 class TestIsValidHttpUrl(unittest.TestCase):
     def test_valid_url(self):

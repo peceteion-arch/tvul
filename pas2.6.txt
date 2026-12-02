@@ -1,0 +1,16 @@
+Corectează exclusiv `central_sync/tests/test_client.py`.
+
+În `test_token_not_in_log_or_exception`:
+
+1. Configurează răspunsul HTTP 401 cu un corp fictiv sensibil, de exemplu `SECRET_SERVER_RESPONSE_BODY`.
+2. Păstrează verificarea că este aruncată `HTTPError`.
+3. Verifică:
+   - status_code == 401;
+   - tokenul absent din `str(exception)`;
+   - corpul fictiv absent din `str(exception)`;
+   - tokenul absent din loguri.
+4. Nu modifica `client.py`, `payload.py` sau alte fișiere.
+5. Rulează din nou:
+   `python -m unittest discover -s central_sync/tests -v`
+
+Nu face commit. Oprește-te după această corecție și raportează rezultatul exact.
