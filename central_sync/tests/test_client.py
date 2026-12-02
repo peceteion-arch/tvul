@@ -143,16 +143,18 @@ class TestCentralSyncClient(unittest.TestCase):
             mock_client = MagicMock()
             mock_response = MagicMock()
             mock_response.status_code = 401
+            mock_response.text = "SECRET_SERVER_RESPONSE_BODY"
             mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
             mock_client.__enter__.return_value.post.return_value = mock_response
             mock_client_class.return_value = mock_client
-            
+
             with self.assertRaises(HTTPError) as e:
                 client.send_sync_payload(self.payload)
-            
+
             self.assertEqual(e.exception.status_code, 401)
             self.assertNotIn(token, str(e.exception))
-            
+            self.assertNotIn("SECRET_SERVER_RESPONSE_BODY", str(e.exception))
+
             # Check logs
             for log in cm.output:
                 self.assertNotIn(token, log)
