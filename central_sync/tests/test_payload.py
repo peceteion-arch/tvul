@@ -115,10 +115,35 @@ class TestPayloadBuilder(unittest.TestCase):
     def test_invalid_channel(self):
         with self.assertRaises(ValueError):
             self.builder.add_channel(CatalogEntry(key="", source_label="", label=""), [])
+        with self.assertRaises(ValueError):
+            self.builder.add_channel(CatalogEntry(key="ch1", source_label="", label=" "), [])
+
+    def test_invalid_channel_types(self):
+        with self.assertRaises(TypeError):
+            self.builder.add_channel(CatalogEntry(key=123, source_label="a", label="a"), [])
+        with self.assertRaises(TypeError):
+            self.builder.add_channel(CatalogEntry(key="ch1", source_label="a", label=None), [])
 
     def test_invalid_stream(self):
         with self.assertRaises(ValueError):
             self.builder.add_channel(self.entry, [StreamRecord(url="")])
+        with self.assertRaises(ValueError):
+            self.builder.add_channel(self.entry, [StreamRecord(url="  ")])
+
+    def test_invalid_stream_url_type(self):
+        with self.assertRaises(TypeError):
+            self.builder.add_channel(self.entry, [StreamRecord(url=None)])
+
+    def test_scan_id_readonly(self):
+        with self.assertRaises(AttributeError):
+            self.builder.scan_id = "new-id"
+
+    def test_add_channel_integrity(self):
+        # Confirmă că eroarea nu lasă un canal parțial
+        initial_count = len(self.builder.channels)
+        with self.assertRaises(TypeError):
+            self.builder.add_channel(self.entry, [self.stream, "not-a-stream"])
+        self.assertEqual(len(self.builder.channels), initial_count)
 
     def test_type_validation(self):
         with self.assertRaises(TypeError):

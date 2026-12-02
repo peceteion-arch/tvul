@@ -15,12 +15,16 @@ class PayloadBuilder:
                 raise ValueError("scan_id cannot be empty or blank")
             if scan_id != scan_id.strip():
                 raise ValueError("scan_id cannot contain leading or trailing spaces")
-        self.scan_id = scan_id or str(uuid.uuid4())
+        self._scan_id = scan_id or str(uuid.uuid4())
         self.schema_version = 1
         self.started_at: Optional[datetime] = None
         self.finished_at: Optional[datetime] = None
         self.source = {"key": "", "name": "", "type": ""}
         self.channels: List[Dict[str, Any]] = []
+
+    @property
+    def scan_id(self) -> str:
+        return self._scan_id
 
     def set_source(self, key: str, name: str, source_type: str):
         if not isinstance(key, str):
@@ -66,15 +70,25 @@ class PayloadBuilder:
         if not isinstance(streams, list):
             raise TypeError("streams must be a list")
             
+        if not isinstance(entry.key, str):
+            raise TypeError("entry.key must be a string")
+        if not entry.key.strip():
+            raise ValueError("entry.key cannot be empty or blank")
+            
+        if not isinstance(entry.label, str):
+            raise TypeError("entry.label must be a string")
+        if not entry.label.strip():
+            raise ValueError("entry.label cannot be empty or blank")
+
         # Verificăm tipurile înainte de a începe construcția payload-ului canalului
         for s in streams:
             if not isinstance(s, StreamRecord):
                 raise TypeError("All streams must be StreamRecord objects")
 
-        if not entry.key or not entry.label:
-            raise ValueError("Canal invalid: cheie sau nume lipsă.")
-            
         channel_data = {
+            # NOTA: source_channel_key este cheia locala a catalogului (CatalogEntry.key).
+            # Nu este un identificator nativ garantat al sursei si poate fi afectat de deduplicare locala.
+            # Identificatorul nativ (ex. ID-ul intern de pe site-ul sursa) nu este inca prezent in modele.
             "source_channel_key": entry.key,
             "name": entry.label,
             "tvg_id": entry.tvg_id,
@@ -88,8 +102,10 @@ class PayloadBuilder:
     def _format_stream(self, s: StreamRecord) -> Dict[str, Any]:
         if not isinstance(s, StreamRecord):
             raise TypeError("stream must be a StreamRecord")
-        if not s.url or not s.url.strip():
-            raise ValueError("Stream URL is required")
+        if not isinstance(s.url, str):
+            raise TypeError("stream.url must be a string")
+        if not s.url.strip():
+            raise ValueError("Stream URL is required and cannot be blank")
             
         return {
             "url": s.url.strip(),
