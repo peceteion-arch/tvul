@@ -1,6 +1,7 @@
 import unittest
 import json
 import httpx
+import logging
 from unittest.mock import MagicMock, patch
 from central_sync.client import CentralSyncClient, SyncConfig, HTTPError
 
@@ -10,23 +11,37 @@ class TestCentralSyncClient(unittest.TestCase):
         self.client = CentralSyncClient(self.config)
         self.payload = {"scan_id": "123", "data": "test"}
 
-    def test_url_validation(self):
-        # HTTP respins
+    # 1. URL Validation Tests
+    def test_url_http_rejected(self):
         with self.assertRaises(ValueError):
             CentralSyncClient(SyncConfig("http://api.com", "t"))
-        # Fara hostname
+
+    def test_url_no_hostname(self):
         with self.assertRaises(ValueError):
             CentralSyncClient(SyncConfig("https:///path", "t"))
-        # Query params
-        with self.assertRaises(ValueError):
-            CentralSyncClient(SyncConfig("https://api.com?a=1", "t"))
-        # Credentiale
+
+    def test_url_with_credentials(self):
         with self.assertRaises(ValueError):
             CentralSyncClient(SyncConfig("https://u:p@api.com", "t"))
-        # Fragment
+
+    def test_url_with_query(self):
+        with self.assertRaises(ValueError):
+            CentralSyncClient(SyncConfig("https://api.com?a=1", "t"))
+
+    def test_url_with_fragment(self):
         with self.assertRaises(ValueError):
             CentralSyncClient(SyncConfig("https://api.com#f", "t"))
 
+    # 2. Config validation
+    def test_config_invalid_types(self):
+        with self.assertRaises(ValueError):
+            CentralSyncClient(SyncConfig(api_url=123, bearer_token="t"))
+        with self.assertRaises(ValueError):
+            CentralSyncClient(SyncConfig(api_url="https://a.com", bearer_token=None))
+        with self.assertRaises(ValueError):
+            CentralSyncClient(SyncConfig(api_url="   ", bearer_token="t"))
+
+    # 3. HTTP Client Logic
     @patch("httpx.Client")
     def test_send_success(self, mock_client_class):
         mock_client = MagicMock()
@@ -39,18 +54,19 @@ class TestCentralSyncClient(unittest.TestCase):
         result = self.client.send_sync_payload(self.payload)
         
         self.assertEqual(result, {"status": "ok"})
-        mock_client.__enter__.return_value.post.assert_called_once()
+        # Check constructor calls
+        mock_client_class.assert_called_with(timeout=30.0, verify=True)
+        # Check endpoint
         args, kwargs = mock_client.__enter__.return_value.post.call_args
         self.assertEqual(args[0], "https://api.example.com/api/scanner/sync")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer token123")
         self.assertNotIn("token123", args[0])
 
     @patch("httpx.Client")
-    def test_timeout(self, mock_client_class):
+    def test_timeout_error(self, mock_client_class):
         mock_client = MagicMock()
         mock_client.__enter__.return_value.post.side_effect = httpx.TimeoutException("timeout")
         mock_client_class.return_value = mock_client
-
         with self.assertRaises(TimeoutError):
             self.client.send_sync_payload(self.payload)
 
@@ -59,7 +75,6 @@ class TestCentralSyncClient(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.__enter__.return_value.post.side_effect = httpx.ConnectError("conn")
         mock_client_class.return_value = mock_client
-
         with self.assertRaises(ConnectionError):
             self.client.send_sync_payload(self.payload)
 
@@ -71,10 +86,21 @@ class TestCentralSyncClient(unittest.TestCase):
         mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("400", request=MagicMock(), response=mock_response)
         mock_client.__enter__.return_value.post.return_value = mock_response
         mock_client_class.return_value = mock_client
-
         with self.assertRaises(HTTPError) as cm:
             self.client.send_sync_payload(self.payload)
         self.assertEqual(cm.exception.status_code, 400)
+
+    @patch("httpx.Client")
+    def test_http_500(self, mock_client_class):
+        mock_client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("500", request=MagicMock(), response=mock_response)
+        mock_client.__enter__.return_value.post.return_value = mock_response
+        mock_client_class.return_value = mock_client
+        with self.assertRaises(HTTPError) as cm:
+            self.client.send_sync_payload(self.payload)
+        self.assertEqual(cm.exception.status_code, 500)
 
     @patch("httpx.Client")
     def test_invalid_json(self, mock_client_class):
@@ -83,7 +109,6 @@ class TestCentralSyncClient(unittest.TestCase):
         mock_response.json.side_effect = json.JSONDecodeError("msg", "doc", 0)
         mock_client.__enter__.return_value.post.return_value = mock_response
         mock_client_class.return_value = mock_client
-
         with self.assertRaises(ValueError):
             self.client.send_sync_payload(self.payload)
 
@@ -94,28 +119,41 @@ class TestCentralSyncClient(unittest.TestCase):
         mock_response.json.return_value = ["not", "a", "dict"]
         mock_client.__enter__.return_value.post.return_value = mock_response
         mock_client_class.return_value = mock_client
-
         with self.assertRaises(ValueError):
             self.client.send_sync_payload(self.payload)
 
     @patch("httpx.Client")
-    def test_token_protection(self, mock_client_class):
-        # Setup error
+    def test_invalid_json_string(self, mock_client_class):
         mock_client = MagicMock()
         mock_response = MagicMock()
-        mock_response.status_code = 401
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
+        mock_response.json.return_value = "just a string"
         mock_client.__enter__.return_value.post.return_value = mock_response
         mock_client_class.return_value = mock_client
-        
+        with self.assertRaises(ValueError):
+            self.client.send_sync_payload(self.payload)
+
+    # Security tests
+    def test_token_not_in_log_or_exception(self):
         token = "secret123"
         client = CentralSyncClient(SyncConfig("https://api.com", token))
         
-        try:
-            client.send_sync_payload(self.payload)
-        except Exception as e:
-            msg = str(e)
-            self.assertNotIn(token, msg)
+        with patch("httpx.Client") as mock_client_class, \
+             self.assertLogs("central_sync.client", level="ERROR") as cm:
+            mock_client = MagicMock()
+            mock_response = MagicMock()
+            mock_response.status_code = 401
+            mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
+            mock_client.__enter__.return_value.post.return_value = mock_response
+            mock_client_class.return_value = mock_client
+            
+            try:
+                client.send_sync_payload(self.payload)
+            except Exception as e:
+                self.assertNotIn(token, str(e))
+            
+            # Check logs
+            for log in cm.output:
+                self.assertNotIn(token, log)
 
 if __name__ == "__main__":
     unittest.main()
