@@ -1,0 +1,100 @@
+# CORECȚIE PASUL 2 — CENTRAL SYNC CLIENT
+
+Acționează ca Senior Python Backend Engineer.
+
+Repository: `peceteion-arch/tvul`
+
+Am identificat probleme în implementarea actuală. Corectează-le fără să începi altă etapă.
+
+## 1. Fișierul central_sync/client.py
+
+Păstrează arhitectura `CentralSyncClient` și `SyncConfig`, dar corectează:
+
+### A. HTTPS obligatoriu
+- Elimină posibilitatea activării HTTP prin `http_allowed=True`.
+- Acceptă exclusiv URL-uri HTTPS.
+- Validează existența hostname-ului.
+- Respinge URL-uri cu username, password, query sau fragment.
+- Nu include niciodată URL-ul complet în mesajele de eroare.
+
+### B. Protecția tokenului
+- Nu loga URL-ul complet.
+- Nu loga tokenul.
+- Nu include tokenul în excepții.
+- Nu include corpul integral al răspunsului serverului în excepțiile HTTP.
+- Păstrează autentificarea exclusiv în headerul Authorization.
+
+### C. Gestionarea HTTP
+- Folosește timeout explicit.
+- Păstrează verificarea TLS activă.
+- Tratează distinct timeout, conexiune, HTTP 4xx/5xx și JSON invalid.
+- Mesajele excepțiilor trebuie să fie sigure și să nu expună credențiale.
+- Verifică dacă răspunsul JSON este un obiect/dicționar. Respinge alte tipuri cu o eroare clară.
+
+### D. Endpoint
+Endpoint-ul rămâne:
+`/api/scanner/sync`
+
+Nu introduce retry automat.
+
+## 2. Teste — central_sync/tests/test_client.py
+
+Corectează testele astfel încât să intercepteze exact implementarea reală.
+
+Implementarea folosește `httpx.Client().post()`. Nu mai face mock la `httpx.post`.
+
+Folosește mock corect pentru:
+- constructorul `httpx.Client`;
+- context manager (`__enter__`);
+- metoda `post`;
+- răspunsul HTTP.
+
+Folosește excepțiile reale httpx:
+- `httpx.TimeoutException`;
+- `httpx.ConnectError`;
+- `httpx.HTTPStatusError`.
+
+Testează:
+1. POST către endpoint-ul corect.
+2. Header Authorization corect.
+3. Payload JSON corect.
+4. Tokenul nu apare în URL.
+5. Timeout real httpx.
+6. ConnectError real httpx.
+7. HTTP 400.
+8. HTTP 500.
+9. JSON invalid.
+10. JSON valid, dar de tip listă/string — respins.
+11. HTTP respins.
+12. URL cu credențiale sau parametri sensibili respins.
+13. Tokenul nu apare în loguri și mesaje de eroare.
+14. Timeout-ul este configurat explicit.
+
+Nu folosi apeluri reale la internet în teste.
+
+## 3. Dependențe
+
+`httpx` există deja în requirements.txt.
+
+Nu modifica dependențele fără motiv tehnic.
+
+## 4. Restricții
+
+- Nu modifica `tvtester/`.
+- Nu modifica `central_sync/payload.py`.
+- Nu modifica scannerul existent.
+- Nu integra clientul în UI.
+- Nu crea backend PHP.
+- Nu introduce SQLite.
+- Nu introduce retry.
+- Nu face commit.
+
+## 5. Verificare
+
+Execută efectiv:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Raportează numărul exact de teste și rezultatul.
+
+Oprește-te după această corecție.

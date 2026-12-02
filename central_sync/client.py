@@ -31,7 +31,6 @@ class SyncConfig:
     """Configurație pentru clientul de sincronizare."""
     api_url: str
     bearer_token: str
-    http_allowed: bool = False  # Strict: false în producție, poate fi transformat prin test config
 
 
 class CentralSyncClient:
@@ -46,14 +45,16 @@ class CentralSyncClient:
         if not config.bearer_token:
             raise ValueError("bearer_token must be provided")
         
-        # Validăm doar HTTPS în modul normal (HttpAllowed = False)
-        if not config.http_allowed:
-            parsed = urlparse(config.api_url)
-            if parsed.scheme != "https":
-                raise ValueError(f"Only HTTPS is allowed in production mode. Got: {config.api_url}")
+        parsed = urlparse(config.api_url)
+        if parsed.scheme != "https":
+            raise ValueError("Only HTTPS is allowed.")
+        if not parsed.hostname:
+            raise ValueError("API URL must have a hostname.")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("API URL cannot contain credentials, query parameters or fragments.")
         
         self.config = config
-        logger.debug("CentralSyncClient initialized with API URL: %s", self.config.api_url)
+        logger.debug("CentralSyncClient initialized")
     
     def send_sync_payload(self, payload_dict: dict[str, Any]) -> dict[str, Any]:
         """
@@ -69,14 +70,14 @@ class CentralSyncClient:
             TimeoutError: Când cererea expiră
             ConnectionError: Când conexiunea eșuează
             HTTPError: Când serverul returnează un cod gresit (4xx sau 5xx)
-            ValueError: Când răspunsul nu este JSON valid
+            ValueError: Când răspunsul nu este JSON valid sau nu este un obiect
         """
         if not isinstance(payload_dict, dict):
             raise TypeError("payload_dict must be a dictionary")
         
         url = urljoin(self.config.api_url, self.SYNC_ENDPOINT)
         
-        # Preparam datele prin JSON encoding dezamorsat la momentul trimiteri
+        # Preparam datele prin JSON encoding
         payload_str = json.dumps(payload_dict, ensure_ascii=False)
         
         logger.info("Sending sync payload for scan_id=%s", payload_dict.get("scan_id"))
@@ -88,7 +89,7 @@ class CentralSyncClient:
                 "User-Agent": get_user_agent(SCANNER_VERSION)
             }
             
-            with httpx.Client(timeout=30.0) as client:
+            with httpx.Client(timeout=30.0, verify=True) as client:
                 response = client.post(
                     url,
                     headers=headers,
@@ -99,34 +100,36 @@ class CentralSyncClient:
                 response.raise_for_status()
                 
                 # Decodăm răspunsul JSON
-                response_data = response.json()
+                try:
+                    response_data = response.json()
+                except json.JSONDecodeError as e:
+                    raise ValueError("Server response is not valid JSON") from e
+
+                if not isinstance(response_data, dict):
+                    raise ValueError(f"Server response is not a JSON object (got {type(response_data).__name__})")
                 
-                logger.info("Sync payload received with status: %s", response.status_code)
+                logger.info("Sync payload successfully received by server")
                 return response_data
             
         except httpx.TimeoutException as e:
-            logger.error("Request timeout")
-            raise TimeoutError(f"Request to {self.SYNC_ENDPOINT} timed out after 30 seconds") from e
+            logger.error("Request timeout during sync")
+            raise TimeoutError("The request to the central API timed out.") from e
             
         except httpx.ConnectError as e:
-            logger.error("Connection error")
-            raise ConnectionError(f"Failed to connect to {url}") from e
+            logger.error("Connection error during sync")
+            raise ConnectionError("Failed to connect to the central API.") from e
             
         except httpx.HTTPStatusError as e:
             logger.error("HTTP error: %s", e.response.status_code)
+            # Nu includem corpul răspunsului în mesajul excepției pentru siguranță
             raise HTTPError(
                 status_code=e.response.status_code,
-                message=f"Server returned status {e.response.status_code}",
-                response_body=e.response.text
+                message=f"Server returned HTTP {e.response.status_code}"
             ) from e
             
-        except json.JSONDecodeError as e:
-            logger.error("Invalid JSON response")
-            raise ValueError(f"Invalid JSON response from server: {str(e)}") from e
-            
         except httpx.HTTPError as e:
-            logger.error("HTTP error")
-            raise ConnectionError(f"HTTP request failed") from e
+            logger.error("Unexpected HTTP error during sync")
+            raise ConnectionError("An unexpected HTTP error occurred.") from e
 
 
 def get_user_agent(scanner_version: str) -> str:
