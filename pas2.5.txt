@@ -1,0 +1,58 @@
+# ULTIMA CORECȚIE — PASUL 2 CENTRAL SYNC
+
+Repository: peceteion-arch/tvul
+
+Am verificat GitHub. `client.py` este în regulă pentru cerințele actuale. Nu îl modifica decât dacă este absolut necesar.
+
+Corectează exclusiv testele din `central_sync/tests/test_client.py`.
+
+## 1. Repară test_token_not_in_log_or_exception
+
+Testul actual folosește try/except și poate trece fără să verifice producerea erorii.
+
+Înlocuiește cu `assertRaises(HTTPError)`.
+
+Verifică explicit:
+- codul HTTP 401;
+- tokenul absent din `str(exception)`;
+- tokenul absent din toate logurile capturate;
+- corpul răspunsului serverului absent din mesajul excepției.
+
+Testul trebuie să eșueze dacă nu este produsă excepția HTTPError.
+
+## 2. Test payload JSON
+
+În `test_send_success`, verifică efectiv conținutul transmis:
+- citește `kwargs["content"]`;
+- decodează JSON-ul cu `json.loads`;
+- compară rezultatul cu `self.payload`.
+
+Nu verifica doar existența argumentului.
+
+## 3. Testează explicit configurația
+
+Păstrează verificarea:
+- `timeout=30.0`;
+- `verify=True`.
+
+Păstrează toate testele existente pentru URL, HTTP, JSON, timeout și conexiune.
+
+## 4. Restricții
+
+- Nu modifica `tvtester/`.
+- Nu modifica `central_sync/payload.py`.
+- Nu modifica arhitectura clientului.
+- Nu introduce retry.
+- Nu face apeluri reale la internet.
+- Nu crea backend PHP.
+- Nu face commit.
+
+## 5. Verificare
+
+Rulează efectiv:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Raportează numărul exact de teste și rezultatul.
+
+Oprește-te după această corecție.

@@ -56,11 +56,12 @@ class TestCentralSyncClient(unittest.TestCase):
         self.assertEqual(result, {"status": "ok"})
         # Check constructor calls
         mock_client_class.assert_called_with(timeout=30.0, verify=True)
-        # Check endpoint
+        # Check endpoint and payload
         args, kwargs = mock_client.__enter__.return_value.post.call_args
         self.assertEqual(args[0], "https://api.example.com/api/scanner/sync")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer token123")
         self.assertNotIn("token123", args[0])
+        self.assertEqual(json.loads(kwargs["content"]), self.payload)
 
     @patch("httpx.Client")
     def test_timeout_error(self, mock_client_class):
@@ -146,10 +147,11 @@ class TestCentralSyncClient(unittest.TestCase):
             mock_client.__enter__.return_value.post.return_value = mock_response
             mock_client_class.return_value = mock_client
             
-            try:
+            with self.assertRaises(HTTPError) as e:
                 client.send_sync_payload(self.payload)
-            except Exception as e:
-                self.assertNotIn(token, str(e))
+            
+            self.assertEqual(e.exception.status_code, 401)
+            self.assertNotIn(token, str(e.exception))
             
             # Check logs
             for log in cm.output:
