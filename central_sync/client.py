@@ -40,10 +40,10 @@ class CentralSyncClient:
     SYNC_ENDPOINT = "/api/scanner/sync"
     
     def __init__(self, config: SyncConfig):
-        if not config.api_url:
-            raise ValueError("api_url must be provided")
-        if not config.bearer_token:
-            raise ValueError("bearer_token must be provided")
+        if not isinstance(config.api_url, str) or not config.api_url.strip():
+            raise ValueError("api_url must be a non-empty string")
+        if not isinstance(config.bearer_token, str) or not config.bearer_token.strip():
+            raise ValueError("bearer_token must be a non-empty string")
         
         parsed = urlparse(config.api_url)
         if parsed.scheme != "https":
@@ -134,14 +134,13 @@ class CentralSyncClient:
 
 def get_user_agent(scanner_version: str) -> str:
     """Generăm User-Agent standard pentru test clienti."""
-    return f"TVChannelTester/{scanner_version} +https://github.com/peceteion-arch/tvtester"
+    return f"TVChannelTester/{scanner_version} +https://github.com/peceteion-arch/tvul"
 
 
 # Alias pentru erorile HTTP
 class HTTPError(Exception):
     """Exceptie pentru erori HTTP (4xx/5xx)."""
-    def __init__(self, status_code: int, message: str, response_body: str | None = None):
+    def __init__(self, status_code: int, message: str):
         self.status_code = status_code
         self.message = message
-        self.response_body = response_body
         super().__init__(f"HTTP {status_code}: {message}")

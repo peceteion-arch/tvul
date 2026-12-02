@@ -10,13 +10,22 @@ class TestCentralSyncClient(unittest.TestCase):
         self.client = CentralSyncClient(self.config)
         self.payload = {"scan_id": "123", "data": "test"}
 
-    def test_init_invalid_url(self):
+    def test_url_validation(self):
+        # HTTP respins
         with self.assertRaises(ValueError):
             CentralSyncClient(SyncConfig("http://api.com", "t"))
+        # Fara hostname
         with self.assertRaises(ValueError):
-            CentralSyncClient(SyncConfig("https://api.com/path?q=1", "t"))
+            CentralSyncClient(SyncConfig("https:///path", "t"))
+        # Query params
         with self.assertRaises(ValueError):
-            CentralSyncClient(SyncConfig("https://user:pass@api.com", "t"))
+            CentralSyncClient(SyncConfig("https://api.com?a=1", "t"))
+        # Credentiale
+        with self.assertRaises(ValueError):
+            CentralSyncClient(SyncConfig("https://u:p@api.com", "t"))
+        # Fragment
+        with self.assertRaises(ValueError):
+            CentralSyncClient(SyncConfig("https://api.com#f", "t"))
 
     @patch("httpx.Client")
     def test_send_success(self, mock_client_class):
@@ -88,6 +97,25 @@ class TestCentralSyncClient(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.client.send_sync_payload(self.payload)
+
+    @patch("httpx.Client")
+    def test_token_protection(self, mock_client_class):
+        # Setup error
+        mock_client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
+        mock_client.__enter__.return_value.post.return_value = mock_response
+        mock_client_class.return_value = mock_client
+        
+        token = "secret123"
+        client = CentralSyncClient(SyncConfig("https://api.com", token))
+        
+        try:
+            client.send_sync_payload(self.payload)
+        except Exception as e:
+            msg = str(e)
+            self.assertNotIn(token, msg)
 
 if __name__ == "__main__":
     unittest.main()
