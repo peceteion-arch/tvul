@@ -10,8 +10,17 @@ def is_valid_http_url(url: str) -> bool:
     """Verifică dacă un URL este HTTP/HTTPS valid."""
     if not isinstance(url, str) or not url.strip():
         return False
-    parsed = urlparse(url.strip())
-    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+    try:
+        parsed = urlparse(url.strip())
+        if parsed.scheme not in ("http", "https"):
+            return False
+        if not parsed.hostname:
+            return False
+        if parsed.port is not None and parsed.port > 65535:
+            return False
+        return True
+    except (ValueError, AttributeError):
+        return False
 
 
 class BaseSourceAdapter(ABC):

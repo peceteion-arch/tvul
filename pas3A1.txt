@@ -1,0 +1,89 @@
+# CORECȚII PASUL 3A — CENTRAL SYNC
+## EXECUȚIE STRICTĂ, FĂRĂ REFACTORING
+
+Analiza codului a fost deja făcută. Nu repeta auditul și nu modifica arhitectura.
+
+Corectează exclusiv problemele de mai jos.
+
+### 1. `central_sync/sources/base.py`
+
+Îmbunătățește `is_valid_http_url()`:
+
+- să accepte numai URL-uri HTTP și HTTPS;
+- să verifice existența hostname-ului;
+- să respingă porturile invalide;
+- să respingă URL-urile malformate;
+- să trateze `ValueError` din `urlparse()` sau accesarea proprietăților URL;
+- să returneze `False`, nu să provoace excepții, pentru orice URL invalid.
+
+Nu modifica alte funcționalități ale clasei `BaseSourceAdapter`.
+
+### 2. `central_sync/sources/registry.py`
+
+În `register()` validează metadatele adaptorului înainte de înregistrare:
+
+- `source_key` trebuie să fie `str`, nevid și fără spații la început sau sfârșit;
+- `source_name` trebuie să fie `str` și nevid;
+- `source_type` trebuie să fie `str` și nevid;
+- cheile duplicate trebuie respinse;
+- adaptoarele invalide trebuie respinse fără modificarea registrului.
+
+Nu introduce înregistrare automată și nu crea un sistem complex de pluginuri.
+
+### 3. `central_sync/tests/test_sources.py`
+
+Completează testele existente, fără să le elimini sau să le slăbești.
+
+Adaugă teste pentru:
+
+1. Înregistrarea simultană a adaptoarelor Canale-TV.net și TvTun.
+2. Respingerea unui adaptor cu `source_key` gol.
+3. Respingerea metadatelor de sursă cu tipuri invalide.
+4. Respingerea URL-urilor malformate fără excepții.
+5. Respingerea unui URL cu port invalid.
+6. Maparea explicită a `status` și `detail` pentru TvTun.
+7. Excluderea explicită a elementelor `TvTunEntry.items` din payload.
+8. Construirea payload-ului pentru Canale-TV.net.
+9. Construirea payload-ului pentru TvTun.
+10. Verificarea că fiecare payload are propriul `source.key`.
+11. Verificarea că payload-urile nu combină canalele celor două surse.
+12. Verificarea că obiectele originale nu sunt modificate în urma construirii payload-urilor.
+
+Folosește `datetime` cu timezone și date locale. Nu accesa internetul și nu porni Chrome.
+
+### 4. Curățarea fișierelor auxiliare
+
+- Restaurează `pas2.6.txt` exact cu conținutul existent în commit-ul anterior.
+- Elimină `pas3A.txt` din repository; acesta este promptul de lucru, nu documentație a aplicației.
+
+### 5. Restricții obligatorii
+
+Nu modifica:
+- `tvtester/`;
+- `central_sync/payload.py`;
+- `central_sync/client.py`;
+- `requirements.txt`;
+- interfața grafică;
+- exportul M3U;
+- comportamentul scannerului.
+
+Nu introduce HTTP, sincronizare automată sau integrare cu GUI.
+
+Nu modifica schema payload-ului.
+
+Nu face commit și nu modifica istoricul Git.
+
+### 6. Verificare
+
+Rulează:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Raportează:
+- toate fișierele modificate;
+- numărul exact de teste executate;
+- rezultatul fiecărui test;
+- confirmarea că testele vechi au rămas intacte;
+- confirmarea că fișierele din `tvtester/` nu au fost modificate.
+
+Oprește-te după aceste corecții. Nu începe PASUL 3B.
