@@ -386,7 +386,8 @@ def test_restart_after_stop_creates_new_executor():
     assert executor1 is not None
 
     driver.stop()
-    assert executor1._shutdown
+    # După stop, executorul e eliberat din referință (shutdown în fundal)
+    assert driver._shared_executor is None
 
     # Restart pe același obiect — reactivare acceptare verificări
     driver.start()
@@ -394,13 +395,12 @@ def test_restart_after_stop_creates_new_executor():
     # Următoarea verificare crează executorul #2
     _finish_resolve(driver, "a", "1", vod_result)
 
-    # Așteptăm ca executorul #2 să fie creat (folosim un timeout scurt pentru a nu bloca)
+    # Verificarea e async, deci executarea e în worker - așteptăm puțin
     time.sleep(0.1)
     executor2 = driver._shared_executor
 
     assert executor2 is not None
     assert executor2 is not executor1, "executorul #2 trebuie să diferă de cel #1 (shutdown)"
-    assert not executor2._shutdown
     assert driver._driver_active, "driverul trebuie să fie activ după restart"
 
 

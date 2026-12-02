@@ -66,6 +66,7 @@ def _make_driver():
             self._settings = mock.Mock()
             self._settings.recheck_workers = 2
             self._settings.recheck_timeout_s = 0.5
+            self.log_line = mock.Mock()
 
         settings = property(lambda self: self._settings)
 

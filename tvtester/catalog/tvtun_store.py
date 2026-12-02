@@ -189,12 +189,17 @@ class TvTunEntry:
                     # prog_id survived the re-scan — keep monitoring state,
                     # update stream_url/referer/resolved_at from the new scan
                     old_item = old[item.prog_id]
+                    fresh = bool(item.stream_url) and item.stream_url != old_item.stream_url
                     if item.stream_url:
                         item.resolved_at = stamp
                     elif old_item.stream_url:
                         item.stream_url = old_item.stream_url
                         item.referer = old_item.referer
                         item.resolved_at = old_item.resolved_at
+                    if fresh:
+                        # alt stream decât înainte: verdictul vechi (mort/viu) nu mai e valabil, se reverifică
+                        merged.append(item)
+                        continue
                     # copy monitoring state back from old
                     item.status = old_item.status
                     item.detail = old_item.detail

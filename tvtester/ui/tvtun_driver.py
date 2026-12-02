@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from dataclasses import dataclass
 
-from ..catalog.entries import ST_DEAD, ST_ERROR, ST_OK
+from ..catalog.entries import ST_DEAD, ST_ERROR, ST_OK, ST_UNKNOWN
 from ..catalog.monitor import Monitor, format_wait, policy_from_settings, seconds_until, _iso
 from ..catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry
 from ..models import Kind
@@ -625,6 +625,9 @@ class TvTunDriver:
                     f"{name}: VOD, {len(entry.items)} programe ({resolved} cu stream)"
                     + (f" — parțial: {reason}" if reason else "."),
                 )
+                # Streamul rezolvat nu înseamnă stream care merge: îl verificăm imediat (HTTP), la fel ca la LIVE.
+                self._spawn_vod_checks([(key, item) for item in entry.items
+                                        if item.stream_url and item.status == ST_UNKNOWN])
             else:
                 self.app.log_line(
                     Kind.INFO,
@@ -715,19 +718,27 @@ class TvTunDriver:
         """Pornește verificarea unui singur item VOD (folositorii: teste / interfețe)."""
         self._spawn_vod_checks([(key, item)])
 
-    def _spawn_vod_checks(self, due: list[tuple[str, object]]) -> None:
-        """Rulează verificările VOD datorate în executorul partajat."""
+    def _spawn_vod_checks(self, due: list[tuple[str, object]]) -> int:
+        """Rulează verificările VOD datorate în executorul partajat. Întoarce câte au pornit."""
         items = [(key, item) for key, item in due
                  if item.stream_url and f"{key}:{item.prog_id}" not in self.checking]
         if not items:
-            return
+            return 0
 
         timeout = self.app.settings.recheck_timeout_s
+        started = 0
         for key, vod in items:
             check_id = f"{key}:{vod.prog_id}"
             self.checking.add(check_id)
-            if not self._submit_shared_check(check_id, self._do_spawn_vod_check, key, vod, timeout):
+            if self._submit_shared_check(check_id, self._do_spawn_vod_check, key, vod, timeout):
+                started += 1
+            else:
                 self.checking.discard(check_id)
+        return started
+
+    def check_items(self, entry: TvTunEntry, items) -> int:
+        """Verificare HTTP la cerere a streamurilor VOD date (fără o nouă rezolvare). Întoarce câte au pornit."""
+        return self._spawn_vod_checks([(entry.key, item) for item in items])
 
     def _do_spawn_vod_check(self, key: str, vod, timeout: float) -> None:
         try:
@@ -768,8 +779,17 @@ class TvTunDriver:
             if entry is None:
                 self.checking.discard(f"{key}:{prog_id}")
                 return
+            item = next((i for i in entry.items if i.prog_id == prog_id), None)
+            previous = item.status if item is not None else None
             entry.apply_item_check(prog_id, result.status, result.detail)
             self.checking.discard(f"{key}:{prog_id}")
+            if item is not None and previous != result.status:
+                label = f"{entry.display_name} · {item.title}"
+                if result.status == ST_OK:
+                    self.app.log_line(Kind.INFO, f"{label}: stream VOD verificat, funcționează.")
+                else:
+                    self.app.log_line(Kind.WARNING,
+                                      f"{label}: stream VOD nu merge ({result.detail or result.status}).")
             # Schedule next check for the item
             interval = self.monitor.interval_s(entry)
             if interval is not None:

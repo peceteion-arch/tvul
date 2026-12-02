@@ -19,6 +19,7 @@ from ...catalog.entries import (
     ST_DECOY,
     ST_ERROR,
     ST_OK,
+    ST_UNKNOWN,
 )
 from ...catalog.monitor import parse_interval_text
 from ...catalog.tvtun_store import MAX_RESOLVE_FIRST, MODE_LIVE, MODE_VOD, TvTunEntry
@@ -42,8 +43,8 @@ COLUMNS = (
 
 ITEM_COLUMNS = (
     ("time", "Ora", 90, tk.CENTER),
-    ("title", "Titlu film / program", 480, tk.W),
-    ("stream", "Stream (.m3u8)", 160, tk.CENTER),
+    ("title", "Titlu film / program", 400, tk.W),
+    ("stream", "Stream (.m3u8)", 240, tk.CENTER),
 )
 
 
@@ -134,11 +135,13 @@ class TvTunTab(BaseTab):
         actions.pack(fill=tk.X, pady=(8, 6))
         self.resolve_button = self.app.add_action(actions, "Rezolvă streamurile selectate",
                                                   self.resolve_selected, style="primary")
+        ttk.Button(actions, text="Verifică streamurile selectate", command=self.check_selected,
+                   **bs("secondary-outline")).pack(side=tk.LEFT, padx=3)
         ttk.Button(actions, text="Copiază VLC", command=self.copy_vlc,
                    **bs("secondary-outline")).pack(side=tk.LEFT, padx=3)
         ttk.Button(actions, text="Exportă VOD selectate (.m3u)", command=self.export_vod,
                    **bs("success")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(actions, text="Copiază LIVE (.m3u8)", command=self.copy_live,
+        ttk.Button(actions, text="Copiază stream (.m3u8)", command=self.copy_live,
                    **bs("secondary-outline")).pack(side=tk.LEFT, padx=3)
 
         items_frame = ttk.Frame(bottom)
@@ -326,8 +329,8 @@ class TvTunTab(BaseTab):
         for item in entry.items:
             if item.prog_id in shown:   # iid duplicat = TclError (posibil într-un tvtun.json editat de mână)
                 continue
-            stream = f"✓ {humanize_age(item.resolved_at)}" if item.stream_url else "—"
-            self.items_tree.insert("", tk.END, iid=item.prog_id, values=(item.time_str, item.title, stream),
+            self.items_tree.insert("", tk.END, iid=item.prog_id,
+                                   values=(item.time_str, item.title, self._item_stream_text(entry, item)),
                                    tags=("odd" if len(shown) % 2 else "even",))
             shown.add(item.prog_id)
 
@@ -336,6 +339,20 @@ class TvTunTab(BaseTab):
             self.items_tree.selection_set(keep)
         if scroll:
             self.items_tree.yview_moveto(scroll)
+
+    def _item_stream_text(self, entry: TvTunEntry, item) -> str:
+        """Starea streamului unui program VOD: rezolvat NU înseamnă că funcționează, deci arătăm verdictul verificării HTTP."""
+        if not item.stream_url:
+            return "—"
+        if f"{entry.key}:{item.prog_id}" in self.driver.checking:
+            return "… verific"
+        if item.status == ST_OK:
+            return f"✓ viu · {humanize_age(item.last_ok)}"
+        if item.status == ST_UNKNOWN:
+            return "? neverificat"
+        label = {ST_DEAD: "✗ mort", ST_BLOCKED: "✗ blocat", ST_DECOY: "✗ momeală", ST_ERROR: "⚠ eroare rețea"}
+        text = label.get(item.status, f"✗ {item.status}")
+        return f"{text} ({shorten(item.detail, 26)})" if item.detail else text
 
     # --------------------------------------------------------
     # adăugare / ștergere
@@ -502,14 +519,47 @@ class TvTunTab(BaseTab):
         self.app.to_clipboard(command)
         self.app.log_line(Kind.INFO, f"Comandă VLC copiată: {shorten(command, 110)}")
 
+    def _tell(self, text: str) -> None:
+        """Mesaj vizibil (nu doar în log, unde nu-l vede nimeni) când o acțiune nu are ce face."""
+        self.app.log_line(Kind.WARNING, text)
+        messagebox.showinfo("TvTun", text, parent=self.app.root)
+
     def copy_live(self) -> None:
+        """Copiază URL-ul .m3u8: al canalului LIVE sau al programelor VOD selectate (cu stream rezolvat)."""
         entries = self._selected()
-        entry = entries[0] if len(entries) == 1 else None
-        if entry is None or not entry.live_url:
-            self.app.log_line(Kind.WARNING, "Selectează un canal LIVE cu stream detectat.")
+        if len(entries) != 1:
+            self._tell("Selectează un singur canal.")
+            return
+        entry = entries[0]
+
+        if entry.mode == MODE_VOD:
+            _entry, items = self._selected_items()
+            if not items:
+                self._tell("Canalul e VOD: selectează în lista de jos unul sau mai multe programe cu stream "
+                           "rezolvat. Dacă nu au, apasă întâi «Rezolvă streamurile selectate».")
+                return
+            self.app.to_clipboard("\n".join(i.stream_url for i in items))
+            self.app.log_line(Kind.INFO, f"URL copiat pentru {len(items)} program(e) VOD.")
+            return
+
+        if not entry.live_url:
+            reason = f" Ultima eroare: {entry.last_error}." if entry.last_error else ""
+            self._tell(f"Streamul LIVE nu a fost detectat încă; nu am ce copia.{reason} "
+                       "Rulează «Scanează selecția».")
             return
         self.app.to_clipboard(entry.live_url)
         self.app.log_line(Kind.INFO, "URL-ul LIVE a fost copiat.")
+
+    def check_selected(self) -> None:
+        """Verifică HTTP streamurile VOD selectate, fără să le rezolve din nou."""
+        entry, items = self._selected_items()
+        if entry is None or not items:
+            self._tell("Selectează în lista de jos programe cu stream rezolvat, apoi apasă din nou.")
+            return
+        started = self.driver.check_items(entry, items)
+        self.app.log_line(Kind.INFO, f"{entry.display_name}: verific {started} stream(uri) VOD…" if started
+                          else f"{entry.display_name}: streamurile selectate sunt deja în verificare.")
+        self.refresh_row(entry.key)
 
     def export_vod(self) -> None:
         entry, items = self._selected_items()
