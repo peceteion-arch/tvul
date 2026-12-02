@@ -1,0 +1,70 @@
+Implementează PASUL 1 al integrării scannerului local cu viitorul catalog central.
+
+Creează un modul complet separat, numit `central_sync/`, la rădăcina repository-ului.
+
+Structură:
+
+central_sync/
+    __init__.py
+    payload.py
+    tests/
+
+Scopul acestui modul este exclusiv pregătirea datelor scannerului pentru transmiterea ulterioară către API-ul central PHP.
+
+CERINȚE:
+
+1. Nu muta și nu modifica arhitectura scannerului existent.
+2. Nu introduce codul integrării în `tvtester/`.
+3. Nu modifica modelele existente.
+4. Nu modifica scanarea, capturarea, sniffing-ul sau recheck-ul.
+5. Nu implementa request-uri HTTP.
+6. Nu implementa autentificare sau tokenuri.
+7. Nu implementa PHP sau SQLite.
+8. Nu modifica exportul M3U.
+
+În `central_sync/payload.py` implementează un builder independent care primește datele existente și construiește un payload JSON versionat pentru viitorul API.
+
+Structura conceptuală:
+
+{
+  "schema_version": 1,
+  "scan_id": "...",
+  "scanner_version": "...",
+  "source": {
+    "key": "...",
+    "name": "...",
+    "type": "..."
+  },
+  "started_at": "...",
+  "finished_at": "...",
+  "channels": []
+}
+
+Canalele și streamurile trebuie să respecte datele efectiv disponibile în modelele scannerului.
+
+Nu inventa identificatori, URL-uri, Referer, User-Agent sau statusuri.
+
+Nu utiliza URL-ul streamului ca identitate a canalului.
+
+Builderul trebuie să fie independent de implementarea viitoare a backend-ului.
+
+Adaugă teste unitare în `central_sync/tests/` pentru:
+- payload valid;
+- unul și mai multe canale;
+- unul și mai multe streamuri;
+- câmpuri opționale absente;
+- Referer prezent și absent;
+- serializare JSON;
+- scan_id stabil;
+- schema_version;
+- date invalide sau incomplete.
+
+Asigură-te că testele nu depind de browser, Playwright, internet sau server PHP.
+
+Nu adăuga dependențe externe dacă nu sunt absolut necesare.
+
+Rulează testele noi și testele existente relevante pentru a verifica faptul că scannerul nu a fost afectat.
+
+Nu face commit.
+
+La final prezintă fișierele create/modificate, testele executate și rezultatele lor. Oprește-te și așteaptă aprobarea.
