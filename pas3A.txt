@@ -1,0 +1,178 @@
+# PASUL 3A — IMPLEMENTAREA ADAPTOARELOR CENTRAL SYNC
+
+Repository: `peceteion-arch/tvul`
+
+Implementează infrastructura de adaptare a celor două surse existente la schema Central Sync.
+
+Analiza codului existent este deja realizată. Nu face refactorizări exploratorii și nu modifica arhitectura scannerului.
+
+## 1. Fișiere noi
+
+Creează următoarea structură:
+
+```text
+central_sync/
+    sources/
+        __init__.py
+        base.py
+        canale_tv_net.py
+        tvtun.py
+        registry.py
+    tests/
+        test_sources.py
+```
+
+Nu modifica fișierele existente din `tvtester/`.
+
+## 2. Contract comun
+
+Definește în `base.py` un contract comun pentru adaptoare.
+
+Fiecare adaptor trebuie să expună:
+- `source_key`
+- `source_name`
+- `source_type`
+- o metodă care colectează canalele sursei și le transformă în perechi compatibile cu `PayloadBuilder`: `CatalogEntry` și lista de `StreamRecord`.
+
+Contractul trebuie să fie tipizat și suficient de simplu încât să permită adăugarea ulterioară a unei surse noi.
+
+Nu crea o infrastructură complexă de pluginuri și nu introduce dependențe.
+
+## 3. Adaptor Canale-TV.net
+
+Fișier: `canale_tv_net.py`
+
+Folosește exclusiv:
+- `app.catalog.entries`
+- `app.streams.records`
+
+Reguli:
+- Include numai intrările cu `embed_url` HTTP/HTTPS valid.
+- Nu include intrări care nu au un `embed_url` valid.
+- Pentru fiecare intrare, caută streamul prin cheia existentă în `app.streams`.
+- Dacă există stream, furnizează o listă cu acel `StreamRecord`.
+- Dacă nu există stream, furnizează o listă goală. Canalul trebuie să poată fi sincronizat și înainte de capturarea streamului.
+- Nu exclude canalele doar pentru că `enabled` este False. Acest câmp controlează exportul playlistului local, nu apartenența la sursă.
+- Nu modifica obiectele originale.
+- Nu modifica ordinea catalogului.
+
+Identificator sursă:
+- `source_key = "canale_tv_net"`
+- `source_name = "Canale-TV.net"`
+- `source_type = "website"`
+
+Nu genera alte chei și nu deduce identificatori din numele canalelor.
+
+## 4. Adaptor TvTun
+
+Fișier: `tvtun.py`
+
+Folosește exclusiv `app.tvtun.entries`.
+
+Reguli obligatorii:
+- Include numai intrările pentru care `mode == MODE_LIVE`.
+- `live_url` trebuie să fie un URL HTTP/HTTPS valid.
+- Nu include intrări VOD.
+- Nu include catch-up.
+- Nu include `TvTunEntry.items`.
+- Nu include intrări fără stream LIVE valid.
+- Nu folosi `enabled` drept criteriu de apartenență la sursă.
+- Nu modifica obiectele originale.
+
+Pentru compatibilitatea cu `PayloadBuilder`, construiește obiecte noi:
+- `CatalogEntry`, folosind `TvTunEntry.key` drept `key`, `name`/`display_name` drept nume și URL-ul paginii TvTun drept `embed_url`.
+- `StreamRecord`, folosind `live_url`, `live_referer`, `status`, `detail`, `last_scan`, `last_check` și `last_ok` din `TvTunEntry`.
+
+Maparea `last_scan` în `found_at` este acceptată ca moment al ultimei scanări care a produs starea LIVE, nu ca moment garantat al primei descoperiri.
+
+Identificator sursă:
+- `source_key = "tvtun"`
+- `source_name = "TvTun"`
+- `source_type = "website"`
+
+IMPORTANT: verificarea `mode == MODE_LIVE` este obligatorie chiar dacă `live_url` este prezent. Nu publica un stream LIVE rămas dintr-o scanare anterioară dacă ultima stare este VOD.
+
+## 5. Registru de surse
+
+Fișier: `registry.py`
+
+Implementează un registru simplu care:
+- înregistrează adaptoare;
+- identifică fiecare adaptor prin `source_key`;
+- respinge cheile duplicate;
+- respinge adaptoarele invalide;
+- permite enumerarea adaptoarelor înregistrate;
+- permite adăugarea unei surse noi fără modificarea adaptoarelor existente.
+
+Nu înregistra automat surse prin importuri cu efecte secundare.
+
+## 6. Integrarea cu PayloadBuilder
+
+Nu modifica `central_sync/payload.py`.
+
+Adaugă o funcție de conversie care primește:
+- adaptorul;
+- momentul `started_at`;
+- momentul `finished_at`.
+
+Funcția trebuie să:
+1. creeze un `PayloadBuilder` nou pentru sursa respectivă;
+2. seteze metadatele sursei;
+3. seteze intervalul scanării;
+4. adauge canalele adaptorului;
+5. returneze rezultatul `build_dict()`.
+
+Fiecare sursă trebuie să producă un payload independent, cu propriul `source.key`.
+
+Nu combina niciodată canalele TvTun cu cele Canale-TV.net.
+
+Nu trimite HTTP și nu folosi `CentralSyncClient` în această etapă.
+
+## 7. Teste
+
+Creează teste unitare în `central_sync/tests/test_sources.py`.
+
+Testează cel puțin:
+
+1. Înregistrarea ambelor surse.
+2. Respingerea unei chei duplicate.
+3. Respingerea unui adaptor invalid.
+4. Canale-TV.net include numai intrările cu `embed_url` valid.
+5. Canale-TV.net păstrează streamurile și referer-ele.
+6. Canalele fără stream rămân incluse cu lista de streamuri goală.
+7. Canalele dezactivate pentru exportul local nu sunt eliminate automat.
+8. TvTun include exclusiv intrările LIVE.
+9. TvTun exclude VOD chiar dacă există un `live_url` rămas dintr-o scanare anterioară.
+10. TvTun exclude intrările fără `live_url` valid.
+11. TvTun nu include niciun item VOD/catch-up.
+12. Maparea câmpurilor TvTun în `CatalogEntry` și `StreamRecord`.
+13. Payload-urile au surse independente.
+14. O sursă fictivă nouă poate fi înregistrată fără modificarea adaptoarelor existente.
+15. Construirea payload-ului nu modifică obiectele originale.
+
+Folosește mock-uri și date locale. Nu porni Chrome și nu accesa internetul.
+
+## 8. Restricții
+
+Nu modifica:
+- `tvtester/`
+- `central_sync/payload.py`
+- `central_sync/client.py`
+- `requirements.txt`
+- interfața grafică
+- exportul M3U
+- comportamentul scannerului.
+
+Nu adăuga butoane, setări, tokenuri sau transmisii HTTP.
+
+Nu face commit.
+
+## 9. Verificare
+
+Rulează:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Raportează fișierele create, numărul testelor și rezultatele exacte.
+
+Oprește-te după PASUL 3A.

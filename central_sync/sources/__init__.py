@@ -1,0 +1,1 @@
+"""Adaptoare pentru sursele existente ale scannerului."""
