@@ -1,4 +1,6 @@
 import unittest
+import copy
+from dataclasses import fields
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock
 from tvtester.catalog.entries import CatalogEntry, StreamRecord
@@ -238,7 +240,7 @@ class TestTvtunAdapter(unittest.TestCase):
         self.assertEqual(channels[0][1][0].detail, "Connection refused")
 
     def test_tvtun_original_not_modified(self):
-        item = TvTunItem(prog_id="p1", title="Item")
+        item = TvTunItem(prog_id="p1", title="Item", stream_url="https://stream.com", referer="https://ref.com")
         entry = TvTunEntry(
             key="live1",
             url="https://tvtun.com",
@@ -253,25 +255,21 @@ class TestTvtunAdapter(unittest.TestCase):
             last_ok="ok",
             enabled=False,
             recheck_min=5,
-            items=[item]
+            items=[item],
+            # Completeaza si campurile omitate anterior pentru o verificare exhaustiva
+            resolve_first=2,
+            now_title="Now Title",
+            now_time="Now Time",
+            last_error="err",
+            next_check="next",
+            refresh_due="due",
+            attempts=1,
+            giveups=2,
+            errors=3
         )
 
-        # Salveaza valorile originale
-        orig_key = entry.key
-        orig_url = entry.url
-        orig_name = entry.name
-        orig_display_name = entry.display_name
-        orig_mode = entry.mode
-        orig_live_url = entry.live_url
-        orig_live_referer = entry.live_referer
-        orig_status = entry.status
-        orig_detail = entry.detail
-        orig_last_scan = entry.last_scan
-        orig_last_check = entry.last_check
-        orig_last_ok = entry.last_ok
-        orig_enabled = entry.enabled
-        orig_recheck_min = entry.recheck_min
-        orig_items = [i.to_dict() for i in entry.items]
+        # Salveaza o copie independenta a starii complete (toate campurile dataclass)
+        original_state = {f.name: copy.deepcopy(getattr(entry, f.name)) for f in fields(entry)}
 
         self.store.entries.append(entry)
         self.adapter.collect_channels()
@@ -279,22 +277,14 @@ class TestTvtunAdapter(unittest.TestCase):
         now = datetime.now(timezone.utc)
         self.adapter.build_payload(now - timedelta(hours=1), now)
 
-        # Verifică că toate câmpurile au rămas neschimbate
-        self.assertEqual(entry.key, orig_key)
-        self.assertEqual(entry.url, orig_url)
-        self.assertEqual(entry.name, orig_name)
-        self.assertEqual(entry.display_name, orig_display_name)
-        self.assertEqual(entry.mode, orig_mode)
-        self.assertEqual(entry.live_url, orig_live_url)
-        self.assertEqual(entry.live_referer, orig_live_referer)
-        self.assertEqual(entry.status, orig_status)
-        self.assertEqual(entry.detail, orig_detail)
-        self.assertEqual(entry.last_scan, orig_last_scan)
-        self.assertEqual(entry.last_check, orig_last_check)
-        self.assertEqual(entry.last_ok, orig_last_ok)
-        self.assertEqual(entry.enabled, orig_enabled)
-        self.assertEqual(entry.recheck_min, orig_recheck_min)
-        self.assertEqual([i.to_dict() for i in entry.items], orig_items)
+        # Verifică că fiecare camp al datclas-ului a ramas neschimbat
+        for f in fields(entry):
+            self.assertEqual(entry.__getattribute__(f.name), original_state[f.name], f"Campul {f.name} a fost modificat")
+
+        # Verifică în special lista de items (numărul, ordinea și conținutul)
+        current_items = [i.to_dict() for i in entry.items]
+        orig_items = [i.to_dict() for i in original_state["items"]]
+        self.assertEqual(current_items, orig_items)
 
 class TestIsValidHttpUrl(unittest.TestCase):
     def test_valid_url(self):

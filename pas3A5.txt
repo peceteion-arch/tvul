@@ -1,0 +1,61 @@
+# CORECȚIE PASUL 3A — TEST COMPLET DE IMUTABILITATE TvTunEntry
+
+Modifică exclusiv testele din `central_sync/tests/test_sources.py`.
+
+## Obiectiv
+
+Completează testul `test_tvtun_original_not_modified` astfel încât să verifice că apelurile:
+
+- `self.adapter.collect_channels()`
+- `self.adapter.build_payload(...)`
+
+nu modifică în niciun fel obiectul original `TvTunEntry`, niciunul dintre câmpurile sale și nici obiectele din lista `items`.
+
+## Cerințe
+
+1. Înainte de apelurile adapterului, salvează o copie independentă a stării complete a obiectului `TvTunEntry`.
+
+2. Verifică toate câmpurile existente ale `TvTunEntry`, nu doar o selecție. Include obligatoriu câmpurile omise anterior:
+   - `resolve_first`
+   - `now_title`
+   - `now_time`
+   - `last_error`
+   - `next_check`
+   - `refresh_due`
+   - `attempts`
+   - `giveups`
+   - `errors`
+
+3. Verifică și lista `items`:
+   - numărul și ordinea elementelor;
+   - toate câmpurile fiecărui `TvTunItem`;
+   - faptul că datele originale nu au fost modificate.
+
+4. Preferă o verificare completă, care să nu necesite actualizarea manuală a testului dacă în viitor se adaugă un câmp nou în dataclass. Poți utiliza `dataclasses.fields()` împreună cu `copy.deepcopy()` sau o soluție echivalentă.
+
+5. Testul trebuie să compare starea originală cu starea obiectului după executarea ambelor operații ale adapterului.
+
+## Restricții stricte
+
+- Nu modifica `central_sync/sources/tvtun.py`.
+- Nu modifica `central_sync/sources/base.py`.
+- Nu modifica `central_sync/sources/registry.py`.
+- Nu modifica implementarea adaptoarelor.
+- Nu modifica payload builder-ul sau clientul HTTP.
+- Nu modifica alte teste decât dacă este absolut necesar pentru această verificare.
+- Nu introduce dependențe noi.
+- Nu modifica comportamentul scannerului.
+
+## Verificare
+
+Execută:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Raportează:
+1. Fișierele modificate.
+2. Testul modificat și ce verifică acum.
+3. Numărul total de teste și rezultatul.
+4. Confirmarea că nu ai modificat codul adaptoarelor.
+
+Nu crea documente `.txt`, rapoarte sau fișiere suplimentare în repository. Nu face commit.
