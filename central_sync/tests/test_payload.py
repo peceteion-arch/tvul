@@ -78,11 +78,28 @@ class TestPayloadBuilder(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.builder.add_channel(self.entry, [StreamRecord(url="   ")])
 
-    def test_source_invalid_types(self):
-        with self.assertRaises(ValueError):
+    def test_source_invalid_input_types(self):
+        with self.assertRaises(TypeError):
             self.builder.set_source(123, "name", "type")
+        with self.assertRaises(TypeError):
+            self.builder.set_source("key", ["name"], "type")
+        with self.assertRaises(TypeError):
+            self.builder.set_source("key", "name", {"type": "t"})
+
+    def test_build_invalid_source(self):
+        # Setează date parțial invalide direct prin modificare (cum ar fi None)
+        self.builder.set_source("k", "n", "t")
+        self.builder.set_timing(datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc), 
+                                datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
+        self.builder.source["type"] = "" # Invalid
         with self.assertRaises(ValueError):
-            self.builder.set_source("key", None, "type")
+            self.builder.build_dict()
+
+    def test_add_channel_invalid_stream_list(self):
+        with self.assertRaises(TypeError):
+            self.builder.add_channel(self.entry, [self.stream, "invalid_stream_object"])
+        # Verificăm că lista canalelor a rămas goală
+        self.assertEqual(len(self.builder.channels), 0)
 
     def test_optional_fields_absent(self):
         stream = StreamRecord(url="http://s") # referer implicit ""

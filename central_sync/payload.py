@@ -13,6 +13,8 @@ class PayloadBuilder:
                 raise TypeError("scan_id must be a string")
             if not scan_id.strip():
                 raise ValueError("scan_id cannot be empty or blank")
+            if scan_id != scan_id.strip():
+                raise ValueError("scan_id cannot contain leading or trailing spaces")
         self.scan_id = scan_id or str(uuid.uuid4())
         self.schema_version = 1
         self.started_at: Optional[datetime] = None
@@ -21,13 +23,26 @@ class PayloadBuilder:
         self.channels: List[Dict[str, Any]] = []
 
     def set_source(self, key: str, name: str, source_type: str):
-        if not isinstance(key, str) or not key.strip():
-            raise ValueError("Source key must be a non-empty string.")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Source name must be a non-empty string.")
-        if not isinstance(source_type, str) or not source_type.strip():
-            raise ValueError("Source type must be a non-empty string.")
-        self.source = {"key": key.strip(), "name": name.strip(), "type": source_type.strip()}
+        if not isinstance(key, str):
+            raise TypeError("Source key must be a string")
+        if not key.strip():
+            raise ValueError("Source key cannot be empty or blank")
+
+        if not isinstance(name, str):
+            raise TypeError("Source name must be a string")
+        if not name.strip():
+            raise ValueError("Source name cannot be empty or blank")
+
+        if not isinstance(source_type, str):
+            raise TypeError("Source type must be a string")
+        if not source_type.strip():
+            raise ValueError("Source type cannot be empty or blank")
+
+        self.source = {
+            "key": key.strip(),
+            "name": name.strip(),
+            "type": source_type.strip()
+        }
 
     def _validate_datetime(self, dt: datetime, name: str):
         if not isinstance(dt, datetime):
@@ -49,8 +64,13 @@ class PayloadBuilder:
         if not isinstance(entry, CatalogEntry):
             raise TypeError("entry must be a CatalogEntry")
         if not isinstance(streams, list):
-            raise TypeError("streams must be a list of StreamRecord")
+            raise TypeError("streams must be a list")
             
+        # Verificăm tipurile înainte de a începe construcția payload-ului canalului
+        for s in streams:
+            if not isinstance(s, StreamRecord):
+                raise TypeError("All streams must be StreamRecord objects")
+
         if not entry.key or not entry.label:
             raise ValueError("Canal invalid: cheie sau nume lipsă.")
             
@@ -85,14 +105,27 @@ class PayloadBuilder:
         if not self.started_at or not self.finished_at:
             raise ValueError("Timing incomplete (started_at/finished_at missing).")
         
-        if not self.source["key"] or not self.source["name"]:
-            raise ValueError("Source information incomplete.")
+        # Validăm din nou sursa pentru a preveni modificări externe directe
+        src = self.source
+        if not isinstance(src, dict):
+            raise TypeError("Source must be a dictionary")
+            
+        for field in ("key", "name", "type"):
+            val = src.get(field)
+            if not isinstance(val, str):
+                raise TypeError(f"Source {field} must be a string")
+            if not val.strip():
+                raise ValueError(f"Source {field} cannot be empty or blank")
 
         return {
             "schema_version": self.schema_version,
             "scan_id": self.scan_id,
             "scanner_version": SCANNER_VERSION,
-            "source": self.source,
+            "source": {
+                "key": src["key"].strip(),
+                "name": src["name"].strip(),
+                "type": src["type"].strip()
+            },
             "started_at": self.started_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "finished_at": self.finished_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "channels": self.channels

@@ -1,0 +1,39 @@
+Corectează strict problemele rămase în PASUL 1 din `central_sync/payload.py` și `central_sync/tests/test_payload.py`.
+
+1. În `set_source()`:
+   - Dacă `key`, `name` sau `source_type` nu sunt stringuri, ridică `TypeError`.
+   - Dacă sunt stringuri goale sau numai spații, ridică `ValueError`.
+   - Păstrează normalizarea prin strip.
+
+2. În `PayloadBuilder.__init__()`:
+   - Păstrează generarea UUID când `scan_id=None`.
+   - Pentru ID explicit, respinge valorile care nu sunt stringuri.
+   - Respinge șirurile goale sau care conțin spații la margini; nu transmite ID-uri cu spații accidentale.
+   - Nu modifica ID-ul ulterior.
+
+3. În `build_dict()`:
+   - Validează din nou toate cele trei câmpuri `source.key`, `source.name`, `source.type`.
+   - Nu presupune că obiectul `self.source` nu a fost modificat după `set_source()`.
+   - Ridică excepții explicite pentru date invalide.
+
+4. În `add_channel()`:
+   - Verifică fiecare element din lista `streams` înainte de a modifica `self.channels`.
+   - Dacă un element nu este `StreamRecord`, ridică `TypeError`.
+   - Asigură-te că o adăugare invalidă nu lasă un canal parțial în listă.
+
+5. Adaugă teste pentru:
+   - Tipuri greșite pentru fiecare parametru `set_source()`.
+   - `source.type` gol sau invalid la `build_dict()`.
+   - Modificarea directă a `self.source` cu date invalide.
+   - `scan_id` cu spații la margini.
+   - Listă de streamuri cu element invalid și confirmarea că `channels` rămâne nemodificat.
+
+Restricții:
+- Nu modifica modelele din `tvtester`.
+- Nu modifica scannerul.
+- Nu implementa HTTP, PHP, SQLite sau sincronizarea efectivă.
+- Nu adăuga dependențe.
+- Nu face commit.
+- Rulează testele și raportează rezultatul real.
+
+Oprește-te după această corecție.
