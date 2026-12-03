@@ -1,0 +1,59 @@
+# PASUL 3A — CORECȚIE FINALĂ TEST IMUTABILITATE
+
+Lucrează în repository-ul `tvul`.
+
+## 1. Completează testul `test_tvtun_original_not_modified`
+
+Fișier: `central_sync/tests/test_sources.py`
+
+Testul folosește deja `dataclasses.fields()` și `copy.deepcopy()` pentru a verifica toate câmpurile din `TvTunEntry`.
+
+Păstrează această abordare și extinde datele de test astfel încât `entry.items` să conțină cel puțin două obiecte `TvTunItem`, cu valori distincte pentru `prog_id`, `title`, `stream_url` și `referer`.
+
+Verificarea existentă trebuie să confirme:
+- același număr de elemente;
+- aceeași ordine;
+- aceleași valori pentru toate câmpurile fiecărui element;
+- nicio modificare a listei sau a obiectelor originale.
+
+Comparația trebuie să rămână automată și să acopere toate câmpurile dataclass, inclusiv câmpurile adăugate în viitor.
+
+Nu verifica doar `prog_id` sau câteva câmpuri selectate.
+
+## 2. Curățare repository
+
+Șterge fișierul `pas3A5.txt` din repository.
+
+Nu crea alte documente `.txt`, rapoarte sau fișiere temporare în repository.
+
+## 3. Restricții
+
+Nu modifica:
+- `central_sync/sources/tvtun.py`
+- `central_sync/sources/base.py`
+- `central_sync/sources/registry.py`
+- `central_sync/sources/canale_tv_net.py`
+- `central_sync/payload.py`
+- `central_sync/client.py`
+- niciun fișier din `tvtester/`
+
+Nu modifica alte teste decât dacă este absolut necesar.
+
+Nu începe PASUL 3B.
+
+Nu face commit.
+
+## 4. Testare
+
+Rulează:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Raportează:
+1. Fișierele modificate și șterse.
+2. Confirmarea că testul folosește două obiecte TvTunItem distincte.
+3. Confirmarea că toate câmpurile dataclass sunt verificate automat.
+4. Numărul total de teste și rezultatul exact.
+5. Confirmarea că implementarea adaptoarelor nu a fost modificată.
+
+Oprește-te după această corecție.

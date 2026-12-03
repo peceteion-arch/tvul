@@ -240,7 +240,10 @@ class TestTvtunAdapter(unittest.TestCase):
         self.assertEqual(channels[0][1][0].detail, "Connection refused")
 
     def test_tvtun_original_not_modified(self):
-        item = TvTunItem(prog_id="p1", title="Item", stream_url="https://stream.com", referer="https://ref.com")
+        # Două obiecte TvTunItem distincte, cu valori distincte pentru toate câmpurile principale
+        item1 = TvTunItem(prog_id="p1", title="First Item", stream_url="https://stream1.com", referer="https://ref1.com")
+        item2 = TvTunItem(prog_id="p2", title="Second Item", stream_url="https://stream2.com", referer="https://ref2.com")
+        
         entry = TvTunEntry(
             key="live1",
             url="https://tvtun.com",
@@ -255,7 +258,7 @@ class TestTvtunAdapter(unittest.TestCase):
             last_ok="ok",
             enabled=False,
             recheck_min=5,
-            items=[item],
+            items=[item1, item2],
             # Completeaza si campurile omitate anterior pentru o verificare exhaustiva
             resolve_first=2,
             now_title="Now Title",
@@ -268,7 +271,7 @@ class TestTvtunAdapter(unittest.TestCase):
             errors=3
         )
 
-        # Salveaza o copie independenta a starii complete (toate campurile dataclass)
+        # Salveaza o copie independenta a starii complete (toate campurile dataclass, incluzand items)
         original_state = {f.name: copy.deepcopy(getattr(entry, f.name)) for f in fields(entry)}
 
         self.store.entries.append(entry)
@@ -277,14 +280,10 @@ class TestTvtunAdapter(unittest.TestCase):
         now = datetime.now(timezone.utc)
         self.adapter.build_payload(now - timedelta(hours=1), now)
 
-        # Verifică că fiecare camp al datclas-ului a ramas neschimbat
+        # Verifică automat că fiecare camp al dataclass-ului a ramas neschimbat
+        # (inclusiv lista `items` cu toate obiectele din ea)
         for f in fields(entry):
             self.assertEqual(entry.__getattribute__(f.name), original_state[f.name], f"Campul {f.name} a fost modificat")
-
-        # Verifică în special lista de items (numărul, ordinea și conținutul)
-        current_items = [i.to_dict() for i in entry.items]
-        orig_items = [i.to_dict() for i in original_state["items"]]
-        self.assertEqual(current_items, orig_items)
 
 class TestIsValidHttpUrl(unittest.TestCase):
     def test_valid_url(self):
