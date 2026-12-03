@@ -1,0 +1,123 @@
+# PASUL 3C.1 — Corectarea integrării Central Sync
+
+Acționează ca un senior Python developer. Analizează codul existent și corectează punctual problemele identificate.
+
+## 1. Thread safety — obligatoriu
+
+În `central_sync/integration/service.py`:
+
+- Threadurile de sincronizare nu trebuie să apeleze direct `app.log_line()` sau alte metode Tkinter.
+- Transmite mesajele de succes și eroare printr-o coadă thread-safe.
+- Mesajele trebuie preluate și afișate exclusiv din threadul principal, folosind ciclul existent de evenimente din `app.py`.
+- Nu apela Tkinter din threadurile HTTP, nici măcar pentru `root.after()`.
+
+## 2. Evitarea sincronizărilor concurente
+
+În prezent, fiecare canal capturat declanșează trimiterea întregului snapshot al sursei.
+
+Corectează acest comportament:
+
+- Permite maximum un worker activ pentru fiecare sursă.
+- Dacă apar noi solicitări cât timp sincronizarea acelei surse rulează, marchează sursa ca având modificări în așteptare.
+- După terminarea transmiterii curente, execută cel mult o nouă sincronizare cu starea locală actualizată.
+- Nu pierde ultima actualizare.
+- Nu crea câte un thread nou pentru fiecare canal.
+- Curăță referințele către threadurile terminate.
+- Păstrează sursele independente: sincronizarea Canale-TV.net nu trebuie să trimită payload-ul TvTun și invers.
+
+Nu introduce retry automat pentru erori HTTP.
+
+## 3. Corectează declanșarea TvTun
+
+În `tvtester/ui/tvtun_driver.py`, metoda `_scan_finished()`:
+
+- Sincronizarea centrală trebuie declanșată numai pentru rezultatele LIVE valide.
+- Nu declanșa sincronizarea pentru VOD, catch-up sau rezultate eșuate.
+- Nu modifica logica existentă de scanare, verificare sau monitorizare.
+
+## 4. Canale-TV.net
+
+În `tvtester/ui/tabs/embed.py`:
+
+- Păstrează declanșarea după actualizarea și salvarea streamului local.
+- Nu sincroniza dacă nu există un canal valid sau un stream valid.
+- Folosește mecanismul de coalescing de la punctul 2.
+
+## 5. Închiderea aplicației
+
+În `tvtester/ui/app.py` și `CentralSyncService`:
+
+- `wait_pending()` nu trebuie să blocheze threadul UI.
+- Închiderea trebuie să oprească acceptarea de noi sincronizări.
+- Așteptarea terminării operațiilor trebuie făcută asincron, prin mecanismul existent de polling al aplicației.
+- Respectă o limită maximă de așteptare.
+- La expirarea limitei, aplicația trebuie să se închidă normal, fără să rămână blocată.
+- Threadurile de sincronizare trebuie să rămână daemon.
+- Un worker care se termină după închiderea UI nu trebuie să încerce să acceseze interfața.
+
+## 6. Configurare și siguranță
+
+- Păstrează variabilele `TVTESTER_CENTRAL_API_URL` și `TVTESTER_CENTRAL_BEARER_TOKEN`.
+- Nu introduce tokenuri în cod sau loguri.
+- Nu modifica validările HTTPS din client.
+- Elimină importurile și variabilele devenite inutile în urma corecțiilor.
+- Nu utiliza importuri dinamice dacă importurile directe sunt suficiente.
+
+## 7. Teste obligatorii
+
+Extinde `central_sync/tests/test_integration.py` și adaugă teste pentru:
+
+1. Un singur worker activ pentru aceeași sursă.
+2. Mai multe solicitări în timpul unei sincronizări sunt coalesced într-o singură sincronizare ulterioară.
+3. Ultima stare locală ajunge în payload.
+4. Două surse pot fi sincronizate independent.
+5. Erorile HTTP sunt capturate și raportate fără să afecteze scannerul.
+6. Threadul HTTP nu apelează metode Tkinter.
+7. Mesajele de log ajung la UI prin coada thread-safe.
+8. VOD nu declanșează sincronizarea TvTun.
+9. LIVE valid declanșează sincronizarea TvTun.
+10. Rezultatele eșuate nu declanșează sincronizarea.
+11. Închiderea nu blochează threadul UI.
+12. Nu sunt acceptate solicitări noi după inițierea închiderii.
+13. Threadurile terminate sunt eliminate din evidența serviciului.
+
+Testează și ordinea operațiilor: salvarea datelor locale trebuie să se încheie înainte de construirea payload-ului.
+
+## 8. Verificarea întregii suite
+
+Rulează:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Rulează și întreaga suită existentă `tvtester`.
+
+Raportul anterior indica 229/230 teste. Identifică exact testul rămas în eroare, rezolvă cauza reală dacă este legată de modificările tale și nu ascunde problema prin protecții artificiale sau prin eliminarea testului.
+
+Nu modifica testele doar pentru a obține un rezultat verde.
+
+## 9. Limite
+
+Nu modifica:
+- `central_sync/payload.py`
+- `central_sync/client.py`
+- `central_sync/orchestrator.py`
+- adaptoarele și registry-ul, dacă nu există o incompatibilitate demonstrată;
+- logica de descoperire a canalelor;
+- exportul M3U;
+- EPG;
+- funcționalitatea VOD/catch-up;
+- formatul datelor locale.
+
+Nu implementa backend PHP și nu începe PASUL 3D.
+
+Nu face commit.
+
+## Raport final
+
+Prezintă:
+- fișierele modificate;
+- cum funcționează coalescing-ul;
+- cum este protejat threadul UI;
+- cum este gestionată închiderea;
+- confirmarea că VOD nu declanșează sincronizarea;
+- rezultatul exact al tuturor testelor.

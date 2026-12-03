@@ -46,6 +46,7 @@ class App:
         self.events: "queue.Queue[Event]" = queue.Queue()
         self.browser = BrowserEngine(self.events)
         self.central_sync = CentralSyncService(self)
+        self._central_sync_drain_running = False
         self.browser_state = "starting"
         self._closing = False
         self._action_buttons: list[ttk.Button] = []
@@ -346,6 +347,11 @@ class App:
                     tab.on_epg_changed()
             return
 
+        # Preluare mesajele de log de la CentralSyncService (thread-safe)
+        if not self._closing:
+            for level, message in self.central_sync.drain_logs():
+                self.log_line(level, message)
+
         for tab in self.tabs:
             if tab.handle_event(event):
                 return
@@ -383,15 +389,24 @@ class App:
         self.save_tvtun()
         self.save_settings()
 
+        # Opri acceptarea de noi sincronizări și curățarea colei de log
+        self.central_sync.mark_closing()
+        for level, message in self.central_sync.drain_logs():
+            self.log_line(level, message)
+
         self.browser.stop()
         self._await_shutdown(time.monotonic() + SHUTDOWN_WAIT_S)
-        # La închidere, nu lăsăm threadurile de sincronizare să blocheze procesul
-        self.central_sync.wait_pending(timeout=3.0)
 
     def _await_shutdown(self, deadline: float) -> None:
         """Așteaptă închiderea Chrome (fără a bloca UI) înainte de exit."""
         if self.browser.is_alive() and time.monotonic() < deadline:
             self.root.after(100, self._await_shutdown, deadline)
             return
+
+        # La final, așteptăm worker-ii de sincronizare pentru a evita blocări neașteptate.
+        # Respectăm o limită scurtă, după care distrugem UI-ul.
+        if not self._central_sync_drain_running:
+            self._central_sync_drain_running = True
+            self.central_sync.wait_pending(timeout=2.0)
 
         self.root.destroy()

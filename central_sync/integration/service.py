@@ -2,7 +2,8 @@
 Serviciu de integrare pentru sincronizarea centrală.
 
 Configurează registry-ul, clientul și orchestratorul central, și le expune
-prin metode care se pot folosi în threaduri de fundal (fără a bloca UI).
+prin metode thread-safe. Folosește cozi thread-safe pentru log și pentru
+coordinoarea workers-urilor.
 """
 
 from __future__ import annotations
@@ -10,13 +11,16 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import queue
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from central_sync.client import CentralSyncClient, SyncConfig
 from central_sync.orchestrator import CentralSyncOrchestrator
 from central_sync.sources.registry import SourceRegistry
-from central_sync.sources.base import BaseSourceAdapter
+from central_sync.sources.canale_tv_net import CanaleTvNetAdapter
+from central_sync.sources.tvtun import TvtunAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +29,8 @@ class CentralSyncService:
     """
     Gestionarea instanțelor de client, registru și orchestrator.
 
-    Dacă configurația (URL + token) lipsește, serviciul se dezactivează
-    în tăcere și nu afectează funcționarea restului aplicației.
+    Funcționează prin coalescing de workeri (un singur worker per sursă)
+    și prin cozi thread-safe pentru log.
     """
 
     ENV_API_URL = "TVTESTER_CENTRAL_API_URL"
@@ -38,8 +42,18 @@ class CentralSyncService:
         self._registry: Optional[SourceRegistry] = None
         self._client: Optional[CentralSyncClient] = None
         self._orchestrator: Optional[CentralSyncOrchestrator] = None
+
+        # Lock pentru starea internă a serviciului
         self._lock = threading.Lock()
-        self._threads: list[threading.Thread] = []
+
+        # Cozi pentru coalescing (o cerere nouă la o sursă activează o resincronizare la final)
+        self._pending: dict[str, bool] = {}
+        # Threads active (doar pentru a le putea curăța)
+        self._active_threads: set[threading.Thread] = set()
+        # Coada pentru mesaje către UI (thread-safe)
+        self._log_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
+
+        self._closing = False
 
         self._configure()
 
@@ -49,22 +63,11 @@ class CentralSyncService:
 
         if not api_url or not token:
             self._enabled = False
-            self._registry = None
-            self._client = None
-            self._orchestrator = None
             return
 
         registry = SourceRegistry()
-        registry.register(
-            __import__("central_sync.sources.canale_tv_net", fromlist=["CanaleTvNetAdapter"]).CanaleTvNetAdapter(
-                self._app.catalog, self._app.streams
-            )
-        )
-        registry.register(
-            __import__("central_sync.sources.tvtun", fromlist=["TvtunAdapter"]).TvtunAdapter(
-                self._app.tvtun
-            )
-        )
+        registry.register(CanaleTvNetAdapter(self._app.catalog, self._app.streams))
+        registry.register(TvtunAdapter(self._app.tvtun))
 
         client = CentralSyncClient(SyncConfig(api_url=api_url, bearer_token=token))
         orchestrator = CentralSyncOrchestrator(registry, client)
@@ -78,11 +81,30 @@ class CentralSyncService:
     def enabled(self) -> bool:
         return self._enabled
 
-    def is_configured(self) -> bool:
-        """Verifică dacă configurația există (fără a o reîncărca)."""
-        api_url = os.environ.get(self.ENV_API_URL, "").strip()
-        token = os.environ.get(self.ENV_BEARER_TOKEN, "").strip()
-        return bool(api_url and token)
+    def _is_closing(self) -> bool:
+        return self._closing
+
+    def mark_closing(self) -> None:
+        """Semnalez începutul închiderii: nu se acceptă cereri noi."""
+        with self._lock:
+            self._closing = True
+
+    def _queue_log(self, level: str, message: str) -> None:
+        """Pune un mesaj în coada de log (thread-safe)."""
+        self._log_queue.put((level, message))
+
+    def drain_logs(self) -> list[tuple[str, str]]:
+        """
+        Preia toate mesajele acumulate din coada de log (apelat din UI).
+        Returnează o listă de tuple (level, message).
+        """
+        msgs = []
+        try:
+            while True:
+                msgs.append(self._log_queue.get_nowait())
+        except queue.Empty:
+            pass
+        return msgs
 
     def _now(self) -> datetime:
         return datetime.now(timezone.utc)
@@ -94,66 +116,79 @@ class CentralSyncService:
         return started, finished
 
     def sync_source(self, source_key: str, started_at: Optional[datetime] = None, finished_at: Optional[datetime] = None) -> None:
-        """Declanșează sincronizarea unei singure surse (fără a afecta scannerul local)."""
+        """
+        Declanșează (sau coalescează) sincronizarea unei surse.
+        Folosește coalescing: o cerere nouă nu creează un worker nou dacă există deja unul,
+        ci marchează sursa ca având modificări în așteptare.
+        """
         with self._lock:
-            if not self._enabled or self._orchestrator is None or self._registry is None:
+            if not self._enabled or self._closing:
                 return
-            registry = self._registry
-            client = self._client
-            app = self._app
+            if self._registry is None or self._client is None:
+                return
 
-        started, finished = self._resolve_times(started_at, finished_at)
+            # Dacă există deja un worker activ pentru această sursă, o marcăm ca "pending"
+            # și nu pornim alt worker.
+            if source_key in self._pending:
+                self._pending[source_key] = True
+                return
 
-        def _work() -> None:
-            try:
-                adapter = registry.get(source_key)
-                payload = adapter.build_payload(started, finished)
-                client.send_sync_payload(payload)
-                app.log_line("INFO", f"Sincronizare finalizată pentru {source_key}.")
-            except Exception as exc:  # noqa: BLE001
-                # Erorile API nu trebuie să oprească scannerul local.
-                app.log_line("ERROR", f"Eroare la sincronizarea {source_key}: {exc}")
+            # Marcm ca având un worker activ
+            self._pending[source_key] = True
 
-        thread = threading.Thread(target=_work, name=f"central-sync-{source_key}", daemon=True)
+        # Pornim workerul
+        thread = threading.Thread(target=self._run_sync_worker, args=(source_key, started_at, finished_at), daemon=True, name=f"central-sync-{source_key}")
         with self._lock:
-            self._threads.append(thread)
+            self._active_threads.add(thread)
         thread.start()
 
-    def sync_all(self, started_at: Optional[datetime] = None, finished_at: Optional[datetime] = None, scan_id: Optional[str] = None) -> None:
-        """Trimite payload-urile pentru toate sursele (într-un singur thread de fundal)."""
-        with self._lock:
-            if not self._enabled or self._orchestrator is None:
+    def _run_sync_worker(self, source_key: str, started_at: Optional[datetime], finished_at: Optional[datetime]) -> None:
+        """Worker-ul de sincronizare pentru o sursă. Rulează într-un thread separat."""
+        try:
+            # Verificăm dacă s-a declanșat închiderea
+            if self._is_closing():
                 return
-            orchestrator = self._orchestrator
-            app = self._app
 
-        started, finished = self._resolve_times(started_at, finished_at)
+            started, finished = self._resolve_times(started_at, finished_at)
 
-        def _work() -> None:
-            try:
-                result = orchestrator.sync_all(started, finished, scan_id=scan_id)
-                app.log_line("INFO", f"Sincronizare centrală finalizată ({len(result)} surse).")
-            except Exception as exc:  # noqa: BLE001
-                app.log_line("ERROR", f"Eroare la sincronizarea centrală: {exc}")
+            # Construim payload-ul
+            if self._registry is None or self._client is None:
+                return
+            adapter = self._registry.get(source_key)
+            payload = adapter.build_payload(started, finished)
 
-        thread = threading.Thread(target=_work, name="central-sync-all", daemon=True)
-        with self._lock:
-            self._threads.append(thread)
-        thread.start()
+            # Trimitem payload-ul
+            self._client.send_sync_payload(payload)
+            self._queue_log("INFO", f"Sincronizare finalizată pentru {source_key}.")
+        except Exception as exc:  # noqa: BLE001
+            # Erorile nu opresc aplicația
+            self._queue_log("ERROR", f"Eroare la sincronizarea {source_key}: {exc}")
+        finally:
+            # Eliberăm slot-ul, dar verificăm dacă s-au adăugat modificări noi în așteptare
+            with self._lock:
+                self._active_threads.discard(threading.current_thread())
+                resync = self._pending.pop(source_key, False)
+            # Dacă a existat o cerere nouă în timpul sincronizării, o re-executăm cu starea actualizată
+            if resync:
+                self._run_sync_worker(source_key, None, None)
 
     def wait_pending(self, timeout: float = 5.0) -> None:
-        """Așteaptă finalizarea threadurilor de sincronizare în curs (limitat la `timeout`)."""
-        with self._lock:
-            threads = list(self._threads)
-
-        deadline = threading.Event()
-        import time
-        start = time.monotonic()
-        for thread in threads:
-            if not thread.is_alive():
-                continue
-            remaining = max(0.0, timeout - (time.monotonic() - start))
-            thread.join(timeout=remaining)
-        # Curățăm threadurile finalizate
-        with self._lock:
-            self._threads = [t for t in self._threads if t.is_alive()]
+        """
+        Așteaptă finalizarea workerilor în curs, dar nu blochează UI.
+        Folosește timeout pentru a se închide aplicația corect.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            with self._lock:
+                threads = [t for t in self._active_threads if t.is_alive()]
+            for t in threads:
+                t.join(timeout=0.1)
+            with self._lock:
+                still_alive = any(t.is_alive() for t in threads)
+                self._active_threads = {t for t in self._active_threads if t.is_alive()}
+            if not still_alive:
+                break
+            time.sleep(0.1)
