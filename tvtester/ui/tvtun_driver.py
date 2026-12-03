@@ -638,7 +638,7 @@ class TvTunDriver:
                 self._spawn_check(entry)
             self.tab.refresh_row(key)
             # Declanșează sincronizarea centrală doar pentru LIVE valid
-            if has_live and hasattr(self.app, "central_sync"):
+            if entry is not None and has_live and is_http_url(entry.live_url) and hasattr(self.app, "central_sync"):
                 self.app.central_sync.sync_source("tvtun")
             return
 

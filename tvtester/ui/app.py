@@ -318,8 +318,13 @@ class App:
                 self._handle_event(self.events.get_nowait())
         except queue.Empty:
             pass
-        finally:
-            self.root.after(POLL_MS, self._drain_events)
+
+        # Preluare periodică a log-urilor de la CentralSyncService
+        if not self._closing:
+            for level, message in self.central_sync.drain_logs():
+                self.log_line(level, message)
+
+        self.root.after(POLL_MS, self._drain_events)
 
     def _handle_event(self, event: Event) -> None:
         kind = event.kind
@@ -346,11 +351,6 @@ class App:
                 for tab in self.tabs:
                     tab.on_epg_changed()
             return
-
-        # Preluare mesajele de log de la CentralSyncService (thread-safe)
-        if not self._closing:
-            for level, message in self.central_sync.drain_logs():
-                self.log_line(level, message)
 
         for tab in self.tabs:
             if tab.handle_event(event):
@@ -398,15 +398,12 @@ class App:
         self._await_shutdown(time.monotonic() + SHUTDOWN_WAIT_S)
 
     def _await_shutdown(self, deadline: float) -> None:
-        """Așteaptă închiderea Chrome (fără a bloca UI) înainte de exit."""
-        if self.browser.is_alive() and time.monotonic() < deadline:
+        """Așteaptă închiderea Chrome și worker-ii de sincronizare (fără a bloca UI)."""
+        chrome_alive = self.browser.is_alive()
+        workers_alive = not self.central_sync.wait_for_workers_nonblocking()
+
+        if (chrome_alive or workers_alive) and time.monotonic() < deadline:
             self.root.after(100, self._await_shutdown, deadline)
             return
-
-        # La final, așteptăm worker-ii de sincronizare pentru a evita blocări neașteptate.
-        # Respectăm o limită scurtă, după care distrugem UI-ul.
-        if not self._central_sync_drain_running:
-            self._central_sync_drain_running = True
-            self.central_sync.wait_pending(timeout=2.0)
 
         self.root.destroy()
