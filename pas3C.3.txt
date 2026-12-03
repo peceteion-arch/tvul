@@ -1,0 +1,119 @@
+# PASUL 3C.3 — Închiderea cursei de concurență și teste reale pentru integrare
+
+Am verificat commitul `7b8d07af711894c3c33e6157a44a7ce5ab36b24c`.
+
+Corecțiile pentru UI și validarea URL TvTun sunt bune. Nu le rescrie.
+
+## 1. Repară atomic eliberarea slotului
+
+Fișier: `central_sync/integration/service.py`
+
+În `_worker_loop()` există o cursă:
+
+1. Workerul verifică `_rerun_requested[source_key]` sub lock.
+2. Nu găsește o resincronizare și iese din buclă.
+3. Înainte să intre în `finally`, un alt apel `sync_source()` poate găsi `_active_workers[source_key] == True` și seta `_rerun_requested[source_key] = True`.
+4. `finally` marchează workerul inactiv, dar nu mai execută resincronizarea solicitată.
+
+Corectează astfel:
+
+- Decizia finală privind resincronizarea și eliberarea slotului trebuie să fie atomică, sub același lock.
+- Dacă există `rerun_requested`, consumă cererea și continuă execuția fără eliberarea slotului.
+- Dacă nu există, marchează sursa inactivă și curăță starea de coalescing în aceeași secțiune critică.
+- Nu lăsa o solicitare nouă să poată seta `rerun_requested` după ultima verificare, dar înainte de eliberarea slotului.
+- Curățarea referinței threadului trebuie să rămână sigură.
+- La `mark_closing()`, nu mai porni nicio resincronizare.
+
+Nu rezolva problema prin sleep, retry sau prin crearea mai multor workeri.
+
+## 2. Teste deterministe pentru coalescing
+
+Extinde `central_sync/tests/test_integration.py`.
+
+Adaugă teste care demonstrează:
+
+1. Fără solicitări suplimentare, o sursă execută exact un payload.
+2. Mai multe solicitări în timpul unei execuții produc exact două payload-uri în total.
+3. Ultimul payload este construit după actualizarea datelor locale.
+4. Solicitarea făcută exact în apropierea tranziției dintre worker activ și inactiv nu se pierde.
+5. Nu există două execuții simultane ale aceleiași surse.
+6. După închiderea aplicației, nu se execută resincronizarea programată.
+7. Cele două surse pot rula independent.
+
+Folosește `threading.Event` sau `Barrier` pentru a controla precis ordinea operațiilor. Nu folosi exclusiv `sleep()` ca sincronizare de test.
+
+Verifică numărul de apeluri `build_payload()` și conținutul payload-urilor, nu doar numărul threadurilor.
+
+## 3. Teste reale pentru TvTun
+
+Testează efectiv `_scan_finished()` din `tvtester/ui/tvtun_driver.py`, folosind obiecte mock/stub adecvate.
+
+Scenarii obligatorii:
+
+- LIVE cu URL HTTPS valid: exact un apel `sync_source("tvtun")`.
+- LIVE cu URL HTTP valid: exact un apel.
+- LIVE cu URL invalid: zero apeluri.
+- VOD cu programe: zero apeluri.
+- Rezultat eșuat: zero apeluri.
+- Rezultat anulat: zero apeluri.
+
+Nu modifica logica existentă de monitorizare, verificare HTTP, scanare VOD sau catch-up.
+
+Dacă metoda este dificil de testat, poți extrage o funcție mică pentru validarea și declanșarea sincronizării, dar `_scan_finished()` trebuie să o folosească efectiv.
+
+## 4. Teste pentru aplicația UI
+
+Adaugă teste pentru:
+
+- `_drain_events()` preia logurile chiar dacă nu există evenimente noi în `events`.
+- `log_line()` este apelat numai din threadul UI.
+- `_await_shutdown()` verifică workerii fără `join()` sau `sleep()`.
+- Dacă workerii sunt activi, programează următoarea verificare prin `root.after()`.
+- Dacă workerii s-au terminat, distruge fereastra fără a mai aștepta inutil.
+
+Nu modifica implementarea funcțională deja corectă decât dacă testele descoperă o problemă concretă.
+
+## 5. Ordinea salvării Canale-TV.net
+
+Adaugă un test pentru `_on_stream()` din `tvtester/ui/tabs/embed.py` care verifică ordinea:
+
+1. `set_found()`
+2. `save_streams()`
+3. `notify_stream_changed()`
+4. `sync_source("canale_tv_net")`
+
+Verifică și că URL-ul invalid nu declanșează sincronizarea.
+
+## 6. Limite
+
+Nu modifica:
+- `central_sync/payload.py`
+- `central_sync/client.py`
+- `central_sync/orchestrator.py`
+- adaptoarele și registry-ul
+- formatul datelor locale
+- logica de descoperire a canalelor
+- exportul M3U
+- EPG
+- funcționalitatea VOD/catch-up
+
+Păstrează HTTPS, configurația existentă și lipsa retry-ului automat.
+
+Nu introduce dependențe noi. Nu face commit. Nu începe PASUL 3D.
+
+## 7. Testare finală
+
+Rulează:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Rulează și întreaga suită `tvtester`.
+
+Nu elimina și nu slăbi teste existente pentru a obține un rezultat verde.
+
+Raportează:
+- fișierele funcționale modificate;
+- testele noi și ce verifică efectiv;
+- rezultatul exact al fiecărei suite;
+- numărul total de teste;
+- orice test rămas în eroare.

@@ -120,14 +120,10 @@ class CentralSyncService:
         """Execută sincronizarea și gestionează coalescing-ul."""
         try:
             while True:
-                # Verificăm starea de închidere la fiecare iterație
-                with self._lock:
-                    if self._closing:
-                        break
-
+                # Executăm sincronizarea
                 self._run_one_sync(source_key, start, end)
 
-                # După terminare, verificăm dacă s-a cerut o reluare
+                # Decizia de reluare sau eliberare a slotului trebuie să fie ATOMICĂ
                 with self._lock:
                     if self._rerun_requested.get(source_key) and not self._closing:
                         self._rerun_requested[source_key] = False
@@ -135,10 +131,11 @@ class CentralSyncService:
                         start, end = None, None
                         continue
                     else:
+                        # Nicio cerere nouă sau închidere: eliberăm slotul în secțiunea critică
+                        self._active_workers[source_key] = False
                         break
         finally:
             with self._lock:
-                self._active_workers[source_key] = False
                 self._active_threads.discard(threading.current_thread())
 
     def _run_one_sync(self, source_key: str, started_at: Optional[datetime], finished_at: Optional[datetime]) -> None:
@@ -161,7 +158,8 @@ class CentralSyncService:
     def _worker_alive(self) -> bool:
         """Verificare neblocantă a existenței thread-urilor active."""
         with self._lock:
-            self._active_threads = {t for t in self._active_threads if t.is_alive()}
+            self._threads = {t for t in self._active_threads if t.is_alive()}
+            self._active_threads = self._threads
             return len(self._active_threads) > 0
 
     def wait_for_workers_nonblocking(self) -> bool:
