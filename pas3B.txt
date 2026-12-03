@@ -1,0 +1,585 @@
+Continuă implementarea proiectului `tvul` cu **PASUL 3B — orchestrarea surselor pentru Central Sync**.
+
+Lucrează ca un senior developer și respectă strict cerințele de mai jos.
+
+## SCOP
+
+Construiește stratul de orchestrare care:
+
+1. folosește `SourceRegistry`;
+2. primește adaptoarele de sursă deja existente;
+3. execută fiecare sursă independent;
+4. construiește câte un payload separat pentru fiecare sursă;
+5. trimite fiecare payload prin același `CentralSyncClient`;
+6. NU combină sursele într-un singur payload;
+7. NU modifică adaptoarele existente;
+8. NU modifică scannerul existent;
+9. NU implementează încă backend-ul PHP;
+10. NU modifică exportul M3U.
+
+Arhitectura dorită este:
+
+```text
+scanner
+   │
+   ├── CanaleTvNetAdapter
+   │       └── payload source=canale_tv_net
+   │
+   └── TvtunAdapter
+           └── payload source=tvtun
+                    │
+                    ▼
+             CentralSyncClient
+                    │
+                    ▼
+          POST /api/scanner/sync
+```
+
+Fiecare sursă trebuie să rămână independentă.
+
+---
+
+# 1. FIȘIER NOU
+
+Creează:
+
+`central_sync/orchestrator.py`
+
+Nu muta cod existent și nu face refactorizări în alte module.
+
+---
+
+# 2. CLASA ORCHESTRATOR
+
+Implementează o clasă:
+
+```python
+CentralSyncOrchestrator
+```
+
+Constructorul trebuie să primească explicit:
+
+```python
+registry: SourceRegistry
+client: CentralSyncClient
+```
+
+Nu crea intern `SourceRegistry`.
+
+Nu crea intern `CentralSyncClient`.
+
+Nu citi configurație din environment în acest pas.
+
+Nu crea tokenuri.
+
+Nu face networking în constructor.
+
+Constructorul trebuie doar să valideze dependențele și să le păstreze.
+
+---
+
+# 3. EXECUTAREA SURSELOR
+
+Adaugă o metodă publică de forma:
+
+```python
+sync_all(started_at, finished_at, scan_id=None)
+```
+
+Aceasta trebuie să parcurgă adaptoarele din `SourceRegistry`.
+
+Pentru fiecare adaptor:
+
+```text
+adapter.build_payload(...)
+        ↓
+client.send_sync_payload(payload)
+```
+
+Important:
+
+### Fiecare adaptor produce propriul payload.
+
+NU face:
+
+```python
+payload = ...
+payload["channels"].extend(...)
+```
+
+NU combina:
+
+```text
+Canale-TV.net + TvTun
+```
+
+într-un singur payload.
+
+Trebuie să existe două payload-uri independente:
+
+```text
+payload[source.key == "canale_tv_net"]
+payload[source.key == "tvtun"]
+```
+
+---
+
+# 4. ACELAȘI scan_id
+
+Dacă `scan_id` este furnizat către:
+
+```python
+sync_all(..., scan_id=...)
+```
+
+același `scan_id` trebuie transmis către `build_payload()` pentru TOATE sursele.
+
+Exemplu:
+
+```text
+scan_id = ABC123
+
+Canale-TV.net → ABC123
+TvTun         → ABC123
+```
+
+Nu genera câte un scan ID diferit pentru fiecare sursă.
+
+Dacă `scan_id=None`, lasă `PayloadBuilder` să își păstreze comportamentul deja implementat pentru generarea automată.
+
+Nu reimplementa generarea scan ID.
+
+---
+
+# 5. TIMING
+
+`started_at` și `finished_at` primite de orchestrator trebuie transmise neschimbate către fiecare adaptor:
+
+```python
+adapter.build_payload(
+    started_at,
+    finished_at,
+    scan_id=scan_id,
+)
+```
+
+Nu genera timestamp-uri diferite pentru fiecare sursă.
+
+Nu modifica timezone-ul.
+
+Nu transforma manual datetime-urile în stringuri.
+
+`PayloadBuilder` este responsabil pentru serializare.
+
+---
+
+# 6. ORDINEA SURSELOR
+
+Folosește ordinea returnată de:
+
+```python
+registry.list_adapters()
+```
+
+Nu sorta manual sursele.
+
+Nu hardcoda:
+
+```python
+CanaleTvNetAdapter(...)
+TvtunAdapter(...)
+```
+
+în orchestrator.
+
+Motivul este că în viitor trebuie să putem adăuga:
+
+```text
+OtherSourceAdapter
+AnotherSourceAdapter
+...
+```
+
+fără modificarea orchestratorului.
+
+---
+
+# 7. REZULTAT
+
+`sync_all()` trebuie să returneze un rezultat structurat, suficient pentru caller pentru a ști:
+
+- ce surse au fost procesate;
+- ce payload a fost trimis;
+- răspunsul primit de la server pentru fiecare sursă.
+
+Nu returna doar ultimul răspuns.
+
+Nu pierde rezultatele surselor anterioare.
+
+Poți folosi o structură simplă, deterministă, de exemplu un dicționar indexat după `source_key`:
+
+```python
+{
+    "canale_tv_net": {...},
+    "tvtun": {...},
+}
+```
+
+Dar alege structura care se potrivește cel mai bine codului existent, fără a introduce modele inutile.
+
+Important: rezultatul trebuie să permită identificarea sursei.
+
+---
+
+# 8. TRATAREA ERORILOR
+
+Nu ascunde erorile.
+
+Dacă o sursă eșuează la:
+
+```python
+adapter.build_payload(...)
+```
+
+nu transforma eroarea într-un succes fals.
+
+Dacă `client.send_sync_payload()` eșuează:
+
+```text
+TimeoutError
+ConnectionError
+HTTPError
+ValueError
+```
+
+nu le înghiți silencios.
+
+Nu folosi:
+
+```python
+except Exception:
+    pass
+```
+
+Nu transforma eroarea în:
+
+```python
+{"status": "ok"}
+```
+
+fără răspuns real de la server.
+
+### Comportamentul dorit în PASUL 3B:
+
+O eroare trebuie să fie vizibilă caller-ului.
+
+Poți introduce contextul sursei în excepție dacă acest lucru se poate face fără să expui tokenuri sau corpuri de răspuns.
+
+Nu modifica `CentralSyncClient` doar pentru aceasta.
+
+---
+
+# 9. IZOLAREA SURSELOR
+
+Este foarte important ca o sursă să nu poată modifica rezultatul altei surse.
+
+Testul trebuie să demonstreze că:
+
+```text
+Canale-TV.net
+    ↓
+payload 1
+
+TvTun
+    ↓
+payload 2
+```
+
+iar:
+
+```text
+payload 1["channels"]
+```
+
+nu conține canalele TvTun și invers.
+
+Orchestratorul nu trebuie să păstreze stare între apeluri.
+
+---
+
+# 10. CLIENT UNIC
+
+Orchestratorul trebuie să folosească aceeași instanță:
+
+```python
+CentralSyncClient
+```
+
+pentru toate sursele.
+
+NU crea:
+
+```python
+CentralSyncClient(...)
+```
+
+pentru fiecare adaptor.
+
+NU crea clientul în buclă.
+
+Exemplu conceptual:
+
+```text
+Orchestrator
+ ├── registry
+ └── client
+       ├── send payload source A
+       └── send payload source B
+```
+
+---
+
+# 11. TESTE
+
+Creează:
+
+`central_sync/tests/test_orchestrator.py`
+
+Folosește `unittest` și `unittest.mock`, în stilul testelor existente.
+
+Testează cel puțin următoarele:
+
+### Test 1 — constructor valid
+
+Orchestratorul acceptă:
+
+```text
+SourceRegistry
+CentralSyncClient
+```
+
+și păstrează dependențele.
+
+---
+
+### Test 2 — tipuri invalide
+
+Constructorul trebuie să respingă dependențe care nu sunt de tipurile contractate.
+
+---
+
+### Test 3 — toate sursele sunt procesate
+
+Creează două adaptoare mock/stub:
+
+```text
+source_a
+source_b
+```
+
+în registry.
+
+Verifică faptul că ambele sunt procesate.
+
+---
+
+### Test 4 — payload separat pentru fiecare sursă
+
+Verifică faptul că:
+
+```text
+source_a → build_payload()
+source_b → build_payload()
+```
+
+și că `client.send_sync_payload()` este apelat de două ori cu payload-uri distincte.
+
+---
+
+### Test 5 — același scan_id
+
+Apelează:
+
+```python
+sync_all(started_at, finished_at, scan_id="scan-123")
+```
+
+și verifică faptul că ambele adaptoare primesc:
+
+```text
+scan-123
+```
+
+---
+
+### Test 6 — aceleași timestamp-uri
+
+Verifică faptul că toate adaptoarele primesc exact aceleași obiecte:
+
+```text
+started_at
+finished_at
+```
+
+fără modificare.
+
+---
+
+### Test 7 — client unic
+
+Verifică faptul că aceeași instanță mock de `CentralSyncClient` este utilizată pentru toate payload-urile.
+
+---
+
+### Test 8 — sursele nu se amestecă
+
+Folosește două payload-uri distincte:
+
+```python
+{
+    "source": {"key": "source_a"},
+    "channels": [...]
+}
+```
+
+și
+
+```python
+{
+    "source": {"key": "source_b"},
+    "channels": [...]
+}
+```
+
+Verifică faptul că fiecare payload ajunge separat la client.
+
+---
+
+### Test 9 — eroare la build_payload
+
+Un adaptor trebuie să arunce o excepție.
+
+Verifică faptul că eroarea nu este înghițită și ajunge la caller.
+
+---
+
+### Test 10 — eroare la send_sync_payload
+
+Mock-ul clientului trebuie să arunce o eroare.
+
+Verifică faptul că eroarea nu este transformată în succes fals.
+
+---
+
+### Test 11 — registry gol
+
+Dacă registry-ul nu conține adaptoare:
+
+```python
+sync_all(...)
+```
+
+trebuie să aibă un comportament determinist și să nu efectueze apeluri către client.
+
+---
+
+### Test 12 — scan_id None
+
+Verifică faptul că:
+
+```python
+scan_id=None
+```
+
+este transmis mai departe ca `None`, fără ca orchestratorul să genereze manual alt ID.
+
+---
+
+# 12. NU MODIFICA ACESTE FIȘIERE
+
+În PASUL 3B NU modifica:
+
+```text
+central_sync/payload.py
+central_sync/client.py
+
+central_sync/sources/base.py
+central_sync/sources/canale_tv_net.py
+central_sync/sources/tvtun.py
+central_sync/sources/registry.py
+
+tvtester/**
+```
+
+Nu modifica testele existente din:
+
+```text
+central_sync/tests/
+```
+
+decât dacă apare o incompatibilitate reală demonstrată de testare.
+
+Preferabil, PASUL 3B trebuie să conțină doar:
+
+```text
+central_sync/orchestrator.py
+central_sync/tests/test_orchestrator.py
+```
+
+---
+
+# 13. NU IMPLEMENTA ÎNCĂ
+
+Nu implementa în acest pas:
+
+- API PHP;
+- SQLite central;
+- autentificare scanner;
+- token management;
+- endpoint `/api/scanner/sync`;
+- retry;
+- queue;
+- background worker;
+- cron;
+- persistence;
+- M3U;
+- user management;
+- channel matching/deduplication între surse;
+- UI;
+- modificări în scannerul existent.
+
+Acestea apar în pașii următori.
+
+---
+
+# 14. TESTARE FINALĂ
+
+Rulează obligatoriu:
+
+```bash
+python -m unittest discover -s central_sync/tests -v
+```
+
+Trebuie să treacă atât testele existente, cât și testele noi.
+
+Nu modifica testele doar pentru a face testele să treacă.
+
+Dacă apare o eroare provenită din codul existent, oprește-te și raportează exact cauza.
+
+---
+
+# 15. RAPORT FINAL
+
+La final raportează strict:
+
+1. fișierele create/modificate;
+2. ce face `CentralSyncOrchestrator`;
+3. confirmarea că fiecare sursă produce și trimite payload separat;
+4. confirmarea că același `scan_id` este folosit pentru toate sursele;
+5. confirmarea că erorile nu sunt înghițite;
+6. numărul total de teste;
+7. rezultatul exact al testelor.
+
+Nu face commit.
+
+Nu începe PASUL 3C.
