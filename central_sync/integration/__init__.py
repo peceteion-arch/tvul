@@ -1,0 +1,1 @@
+"""Integrarea sincronizării centrale în aplicația tvtester."""

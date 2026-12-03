@@ -1,0 +1,74 @@
+# PASUL 3C — Integrarea orchestratorului în aplicație
+
+Acționează ca un senior Python developer. Implementează integrarea minimă și sigură a sincronizării centrale în aplicația existentă.
+
+## Obiectiv
+
+Conectează componentele deja implementate din `central_sync/` la aplicația `tvtester`, astfel încât sincronizarea să poată fi declanșată după actualizarea datelor locale ale surselor.
+
+## Înainte de modificări
+
+1. Urmărește în cod fluxul real al scanărilor pentru Canale-TV.net și TvTun.
+2. Identifică exact unde se finalizează o scanare și unde datele sunt deja salvate în store.
+3. Identifică mecanismul existent pentru operațiile de fundal și comunicarea cu UI.
+4. Nu presupune că cele două surse au același ciclu de scanare.
+
+## Implementare
+
+- Creează și configurează `SourceRegistry` cu adaptoarele existente:
+  - `CanaleTvNetAdapter`, conectat la `app.catalog` și `app.streams`;
+  - `TvTunAdapter`, conectat la `app.tvtun`.
+- Creează o singură instanță `CentralSyncClient` și un singur `CentralSyncOrchestrator`, reutilizate de aplicație.
+- Configurația API și tokenul trebuie citite securizat din variabile de mediu. Nu introduce tokenuri în cod, fișiere versionate, loguri sau interfață.
+- Dacă lipsesc configurațiile, sincronizarea trebuie dezactivată fără să afecteze funcționarea scannerului.
+- Declanșează sincronizarea numai după ce datele locale ale unei surse au fost actualizate și salvate.
+- Nu trimite sincronizări pentru fiecare eveniment intermediar al scanării. Folosește punctul real de finalizare a operației/batchului.
+- Rulează apelurile HTTP în afara threadului UI.
+- Folosește aceeași instanță de orchestrator și același client.
+- Trimite separat payload-ul fiecărei surse, prin `sync_all`.
+- Generează un `scan_id` comun pentru operația de sincronizare.
+- Erorile de rețea sau API nu trebuie să oprească scanarea locală, să piardă date sau să blocheze interfața. Raportează-le în log fără tokenuri sau date sensibile.
+- Nu introduce retry automat în această etapă.
+- La închiderea aplicației, nu lăsa threaduri de sincronizare să împiedice închiderea normală.
+
+## Limite obligatorii
+
+- Nu modifica logica de descoperire a canalelor.
+- Nu modifica adaptoarele, `payload.py`, `client.py` sau `orchestrator.py`, decât dacă identifici o incompatibilitate reală și o justifici.
+- Nu schimba formatul JSON al catalogului local.
+- Nu muta datele locale în backend.
+- Nu modifica exportul M3U, EPG, monitorizarea sau funcționalitatea VOD/catch-up.
+- Nu trimite elementele VOD/catch-up TvTun.
+- Nu introduce dependențe noi.
+- Nu face refactorizări fără legătură cu integrarea.
+
+## Teste obligatorii
+
+Adaugă teste pentru:
+1. Construirea registry-ului cu ambele surse.
+2. Configurație absentă: aplicația funcționează fără sincronizare.
+3. Configurație validă: este creată o singură instanță de client și orchestrator.
+4. Finalizarea scanării Canale-TV.net declanșează sincronizarea.
+5. Finalizarea scanării TvTun declanșează sincronizarea.
+6. Nu se declanșează sincronizarea la evenimente intermediare.
+7. HTTP nu rulează pe threadul UI.
+8. Eroarea API nu afectează scanarea locală.
+9. Datele locale sunt salvate înainte de construirea payload-ului.
+10. Închiderea aplicației nu rămâne blocată de sincronizare.
+
+Rulează întreaga suită:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+și testele existente ale proiectului.
+
+## Raport final
+
+Prezintă:
+- punctele reale din fluxul scanărilor în care ai integrat sincronizarea;
+- fișierele modificate;
+- cum sunt încărcate configurația și tokenul;
+- cum este evitată blocarea UI;
+- rezultatul testelor și numărul total.
+
+Nu face commit. Nu începe PASUL 3D.

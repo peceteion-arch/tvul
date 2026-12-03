@@ -313,6 +313,9 @@ class EmbedTab(BaseTab):
                 self.app.streams.set_found(channel.key, url, referer)
                 self.app.save_streams()
                 self.app.notify_stream_changed(channel.key)
+                # Declanșează sincronizarea centrală doar pentru Canale-TV.net
+                # (doar dacă este configurată și activă)
+                self.app.central_sync.sync_source("canale_tv_net")
 
         self.app.set_status("Stream găsit: " + shorten(url, 80))
 

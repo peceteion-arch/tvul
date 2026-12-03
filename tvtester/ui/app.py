@@ -16,6 +16,7 @@ from ..catalog.tvtun_store import TvTunStore
 from ..config import APP_TITLE, EPG_CACHE_FILE, MAIN_URL, POLL_MS, SHUTDOWN_WAIT_S
 from ..models import BrowserNotRunning, Event, Kind
 from ..settings import Settings
+from central_sync.integration.service import CentralSyncService
 from .log_panel import LogPanel
 from .tabs import TAB_CLASSES, BaseTab
 from .theme import (UI_FONT_BOLD, apply_theme, available_themes, bs,
@@ -44,6 +45,7 @@ class App:
 
         self.events: "queue.Queue[Event]" = queue.Queue()
         self.browser = BrowserEngine(self.events)
+        self.central_sync = CentralSyncService(self)
         self.browser_state = "starting"
         self._closing = False
         self._action_buttons: list[ttk.Button] = []
@@ -383,6 +385,8 @@ class App:
 
         self.browser.stop()
         self._await_shutdown(time.monotonic() + SHUTDOWN_WAIT_S)
+        # La închidere, nu lăsăm threadurile de sincronizare să blocheze procesul
+        self.central_sync.wait_pending(timeout=3.0)
 
     def _await_shutdown(self, deadline: float) -> None:
         """Așteaptă închiderea Chrome (fără a bloca UI) înainte de exit."""
