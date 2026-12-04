@@ -76,9 +76,11 @@ class CentralSyncService:
         return self._enabled
 
     def mark_closing(self) -> None:
-        """Oprește acceptarea de noi sincronizări."""
+        """Oprește acceptarea de noi sincronizări și anulează resincronizările în așteptare."""
         with self._lock:
             self._closing = True
+            # O cerere de resincronizare încă neconsumată nu mai trebuie executată niciodată.
+            self._rerun_requested.clear()
 
     def drain_logs(self) -> list[tuple[str, str]]:
         """Preia mesajele din coadă (apelabil din thread-ul UI)."""
@@ -103,18 +105,28 @@ class CentralSyncService:
                 self._rerun_requested[source_key] = True
                 return
 
+            thread = threading.Thread(
+                target=self._worker_loop,
+                args=(source_key, started_at, finished_at),
+                name=f"sync-{source_key}",
+                daemon=True,
+            )
             self._active_workers[source_key] = True
             self._rerun_requested[source_key] = False
-
-        thread = threading.Thread(
-            target=self._worker_loop,
-            args=(source_key, started_at, finished_at),
-            name=f"sync-{source_key}",
-            daemon=True
-        )
-        with self._lock:
+            # Pornirea și înregistrarea threadului se fac sub același lock cu rezervarea slotului:
+            # nu există o fereastră în care slotul e ocupat, dar threadul nu e vizibil pentru
+            # `_worker_alive()`. Workerul își ia lock-ul abia la finalul unei execuții, deci
+            # nu se blochează aici.
+            try:
+                thread.start()
+            except Exception as exc:  # noqa: BLE001
+                # Fără acest rollback slotul ar rămâne ocupat pe vecie și toate cererile
+                # următoare ar fi doar marcate pentru o resincronizare care nu va rula niciodată.
+                self._active_workers[source_key] = False
+                self._rerun_requested[source_key] = False
+                self._log_queue.put(("ERROR", f"Nu pot porni sincronizarea {source_key}: {exc}"))
+                return
             self._active_threads.add(thread)
-        thread.start()
 
     def _worker_loop(self, source_key: str, start: Optional[datetime], end: Optional[datetime]) -> None:
         """Execută sincronizarea și gestionează coalescing-ul."""
@@ -158,8 +170,7 @@ class CentralSyncService:
     def _worker_alive(self) -> bool:
         """Verificare neblocantă a existenței thread-urilor active."""
         with self._lock:
-            self._threads = {t for t in self._active_threads if t.is_alive()}
-            self._active_threads = self._threads
+            self._active_threads = {t for t in self._active_threads if t.is_alive()}
             return len(self._active_threads) > 0
 
     def wait_for_workers_nonblocking(self) -> bool:

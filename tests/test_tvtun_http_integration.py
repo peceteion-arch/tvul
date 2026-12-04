@@ -385,6 +385,10 @@ def test_restart_after_stop_creates_new_executor():
     executor1 = driver._shared_executor
     assert executor1 is not None
 
+    # Verificarea #1 rulează într-un worker real; dacă restartăm cât id-ul ei e încă în `checking`,
+    # a doua rezolvare e ignorată ca duplicat și executorul #2 nu se mai creează (cursă în test).
+    assert _wait_for(lambda: not driver.checking), "verificarea #1 nu și-a eliberat id-ul"
+
     driver.stop()
     # După stop, executorul e eliberat din referință (shutdown în fundal)
     assert driver._shared_executor is None
