@@ -1,21 +1,33 @@
-import os
+"""Teste de integrare reale pentru `TvTunDriver._scan_finished()`.
+
+Driverul, store-ul, intrarea, itemurile și Monitorul sunt obiecte REALE. Se înlocuiesc doar
+operațiile externe (Chrome HTTP, spawn-uri de verificare, logging, Central Sync). Scenariile
+execută metoda reală `_scan_finished()` și verifică efectele reale peste starea obiectelor.
+"""
+
+from __future__ import annotations
+
 import tempfile
-import unittest
-import threading
 import time
+import unittest
 from concurrent.futures import Future
 from pathlib import Path
 from unittest import mock
 
-from tvtester.catalog.tvtun_store import TvTunEntry, TvTunStore, MODE_LIVE, MODE_VOD
-from tvtester.catalog.monitor import Monitor, MonitorPolicy, _iso
+from central_sync.payload import PayloadBuilder
+from central_sync.sources.tvtun import TvtunAdapter
 from tvtester.catalog.entries import ST_DEAD, ST_OK, ST_UNKNOWN
-from tvtester.models import Kind
+from tvtester.catalog.monitor import MonitorPolicy, _iso
+from tvtester.catalog.quiet import QuietHours
+from tvtester.catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry, TvTunStore
 from tvtester.settings import Settings
-from tvtester.ui.tvtun_driver import TvTunDriver, ScanSlot
+from tvtester.ui.tvtun_driver import ScanSlot, TvTunDriver
+
 
 class MockApp:
-    def __init__(self, folder: Path):
+    """Doar ce folosește driverul din aplicație, cu setări/store tipuri reale."""
+
+    def __init__(self, folder: Path) -> None:
         self.settings = Settings()
         self.settings.tvtun_monitor_enabled = True
         self.settings.tvtun_interval_min = 15
@@ -30,164 +42,228 @@ class MockApp:
         self.browser = mock.Mock()
         self.browser.is_alive.return_value = True
 
-    def quiet_hours(self):
-        from tvtester.catalog.quiet import QuietHours
+    def quiet_hours(self) -> QuietHours:
         return QuietHours()
 
+
 class MockTab:
-    def __init__(self, app):
+    def __init__(self, app) -> None:
         self.app = app
         self.refresh_all_rows = mock.Mock()
         self.refresh_row = mock.Mock()
 
-class TestTvTunDriverIntegration(unittest.TestCase):
+
+class DeterministicClock:
+    """Ceas controlat: valorile sunt deterministe, nu depind de `time.time()`."""
+
+    def __init__(self, now: float = 1_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class TvTunDriverIntegrationTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.folder = Path(self.tmp.name)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+
         self.app = MockApp(self.folder)
         self.tab = MockTab(self.app)
         self.driver = TvTunDriver(self.tab)
 
-        # Mock external effects to avoid real network/threading
-        self._spawn_check_patch = mock.patch.object(self.driver, "_spawn_check")
-        self._spawn_vod_checks_patch = mock.patch.object(self.driver, "_spawn_vod_checks")
-        self.spawn_check = self._spawn_check_patch.start()
-        self.spawn_vod = self._spawn_vod_checks_patch.start()
+        # Ceas deterministic pentru Monitor: valorile de next_check/refresh_due sunt predictibile.
+        self.clock = DeterministicClock()
+        self.driver.monitor.clock = self.clock
+        self.driver.monitor.rng = __import__("random").Random(42)   # jitter determinist
 
-    def tearDown(self) -> None:
-        self._spawn_check_patch.stop()
-        self._spawn_vod_checks_patch.stop()
-        self.driver.stop()
-        self.tmp.cleanup()
+        # Operațiile externe nu fac obiectul testului: le înlocuim strict.
+        self._patch_spawn_check = mock.patch.object(self.driver, "_spawn_check")
+        self._patch_spawn_vod = mock.patch.object(self.driver, "_spawn_vod_checks")
+        self.spawn_check = self._patch_spawn_check.start()
+        self.spawn_vod = self._patch_spawn_vod.start()
+        self.addCleanup(mock.patch.stopall)
 
-    def test_scenario_a_live_https_valid(self):
-        """Scenario A: LIVE HTTPS valid -> sync_source called once."""
-        entry = TvTunEntry(key="live1", url="https://tvtun.com/c/1", name="Live 1")
+    def _entry(self, key: str, url: str, name: str) -> TvTunEntry:
+        entry = TvTunEntry(key=key, url=url, name=name)
         self.app.tvtun.entries.append(entry)
+        return entry
 
-        future = Future()
-        result = {
+    def _finish(self, key: str, result, *, manual: bool = False,
+                exception=None, cancel: bool = False) -> None:
+        future: Future = Future()
+        if cancel:
+            self.assertTrue(future.cancel())
+        elif exception is not None:
+            future.set_exception(exception)
+        else:
+            future.set_result(result)
+        slot = ScanSlot(future, self.clock(), manual=manual, timeout=60.0)
+        self.driver.slots[key] = slot
+        self.driver._scan_finished(key, slot)   # metoda REALĂ
+
+    def payload_channels(self) -> list[dict]:
+        """Payload real al sursei tvtun, construit cu `TvtunAdapter` + `PayloadBuilder`."""
+        adapter = TvtunAdapter(self.app.tvtun)
+        now = time.time()
+        from datetime import datetime, timezone
+        dt = datetime.fromtimestamp(now, tz=timezone.utc)
+        return adapter.build_payload(dt, dt).get("channels", [])
+
+
+# ---------- Scenariul A: LIVE HTTPS valid ----------
+
+class TestLiveHttps(TvTunDriverIntegrationTestCase):
+    def test_live_https_syncs_once(self):
+        entry = self._entry("a", "https://tvtun.com/canal/?url=a", "A")
+        self._finish("a", {
             "mode": MODE_LIVE,
-            "live_url": "https://cdn.example/live.m3u8",
+            "live_url": "https://cdn.example/a.m3u8",
             "live_referer": "https://tvtun.com/",
-            "channel_name": "Live 1"
-        }
-        future.set_result(result)
-        slot = ScanSlot(future, time.time(), manual=False, timeout=60)
-
-        self.driver._scan_finished("live1", slot)
+            "channel_name": "A",
+        })
 
         self.assertEqual(entry.mode, MODE_LIVE)
-        self.assertEqual(entry.live_url, "https://cdn.example/live.m3u8")
+        self.assertEqual(entry.live_url, "https://cdn.example/a.m3u8")
         self.assertEqual(entry.live_referer, "https://tvtun.com/")
-        self.assertTrue(entry.last_scan)
+        self.assertTrue(entry.last_scan, "ultima scanare e marcată")
+        # Verificarea HTTP e asincronă: starea rămâne ST_UNKNOWN, nu ST_OK imediat.
+        self.assertEqual(entry.status, ST_UNKNOWN)
 
         self.spawn_check.assert_called_once_with(entry)
         self.app.central_sync.sync_source.assert_called_once_with("tvtun")
 
-    def test_scenario_b_live_http_valid(self):
-        """Scenario B: LIVE HTTP valid -> sync_source called once."""
-        entry = TvTunEntry(key="live2", url="https://tvtun.com/c/2", name="Live 2")
-        self.app.tvtun.entries.append(entry)
 
-        future = Future()
-        result = {
+# ---------- Scenariul B: LIVE HTTP valid ----------
+
+class TestLiveHttp(TvTunDriverIntegrationTestCase):
+    def test_live_http_syncs_once(self):
+        entry = self._entry("b", "https://tvtun.com/canal/?url=b", "B")
+        self._finish("b", {
             "mode": MODE_LIVE,
-            "live_url": "http://cdn.example/live.m3u8",
-            "channel_name": "Live 2"
-        }
-        future.set_result(result)
-        slot = ScanSlot(future, time.time(), manual=False, timeout=60)
+            "live_url": "http://cdn.example/b.m3u8",
+            "channel_name": "B",
+        })
 
-        self.driver._scan_finished("live2", slot)
-
-        self.assertEqual(entry.live_url, "http://cdn.example/live.m3u8")
+        self.assertEqual(entry.live_url, "http://cdn.example/b.m3u8")
         self.app.central_sync.sync_source.assert_called_once_with("tvtun")
 
-    def test_scenario_c_live_invalid_url(self):
-        """Scenario C: LIVE with invalid URL -> no Central Sync."""
-        entry = TvTunEntry(key="live3", url="https://tvtun.com/c/3", name="Live 3")
-        self.app.tvtun.entries.append(entry)
 
-        future = Future()
-        result = {
+# ---------- Scenariul C: LIVE URL invalid ----------
+
+class TestLiveInvalidUrl(TvTunDriverIntegrationTestCase):
+    def test_invalid_url_not_published_and_not_synced(self):
+        entry = self._entry("c", "https://tvtun.com/canal/?url=c", "C")
+        self._finish("c", {
             "mode": MODE_LIVE,
             "live_url": "not-a-url",
-            "channel_name": "Live 3"
-        }
-        future.set_result(result)
-        slot = ScanSlot(future, time.time(), manual=False, timeout=60)
+            "channel_name": "C",
+        })
 
-        self.driver._scan_finished("live3", slot)
-
+        # URL-ul invalid rămâne în starea locală (nu se «curăță» pe ascuns).
         self.assertEqual(entry.live_url, "not-a-url")
+        # ...dar nu ajunge în payload-ul central, pentru că adapterul îl exclude.
+        self.assertEqual(self.payload_channels(), [],
+                         "URL-ul invalid nu trebuie publicat în catalogul central")
+        # și nu declanșează sincronizarea.
         self.app.central_sync.sync_source.assert_not_called()
 
-    def test_scenario_d_vod_with_programmes(self):
-        """Scenario D: VOD with programmes -> no Central Sync, items resolved."""
-        entry = TvTunEntry(key="vod1", url="https://tvtun.com/v/1", name="VOD 1")
-        self.app.tvtun.entries.append(entry)
 
-        future = Future()
-        result = {
+# ---------- Scenariul D: VOD cu programe ----------
+
+class TestVodProgrammes(TvTunDriverIntegrationTestCase):
+    def test_vod_resolves_items_but_does_not_sync(self):
+        entry = self._entry("d", "https://tvtun.com/canal/?url=d", "D")
+        self._finish("d", {
             "mode": MODE_VOD,
             "vod": [
-                {"prog_id": "p1", "title": "Show 1", "stream_url": "https://cdn/1.m3u8", "referer": "R1"}
+                {"prog_id": "p1", "title": "Film 1", "stream_url": "https://cdn/d/1.m3u8",
+                 "referer": "https://tvtun.com/"},
+                {"prog_id": "p2", "title": "Film 2"},
             ],
-            "channel_name": "VOD 1"
-        }
-        future.set_result(result)
-        slot = ScanSlot(future, time.time(), manual=False, timeout=60)
-
-        self.driver._scan_finished("vod1", slot)
+            "channel_name": "D",
+        })
 
         self.assertEqual(entry.mode, MODE_VOD)
-        self.assertEqual(len(entry.items), 1)
-        self.assertEqual(entry.items[0].prog_id, "p1")
-        self.assertEqual(entry.items[0].stream_url, "https://cdn/1.m3u8")
-        self.assertTrue(entry.items[0].resolved_at)
-
-        # apply_check(ST_OK) and monitor.on_check(ST_OK) should have happened
+        self.assertEqual(len(entry.items), 2)
+        by = {i.prog_id: i for i in entry.items}
+        self.assertEqual(by["p1"].stream_url, "https://cdn/d/1.m3u8")
+        self.assertEqual(by["p1"].referer, "https://tvtun.com/")
+        self.assertTrue(by["p1"].resolved_at, "streamul rezolvat e marcat ca rezolvat")
+        self.assertEqual(by["p2"].stream_url, "")
+        # VOD cu programe: starea canalului devine ST_OK, iar planificarea se reia.
         self.assertEqual(entry.status, ST_OK)
-
-        self.app.central_sync.sync_source.assert_not_called()
+        # Se pornesc verificări HTTP doar pentru item-urile cu stream rezolvat.
         self.spawn_vod.assert_called_once()
+        self.app.central_sync.sync_source.assert_not_called()
 
-    def test_scenario_e_failed_scan(self):
-        """Scenario E: Failed scan -> ST_DEAD, no Central Sync."""
-        entry = TvTunEntry(key="fail1", url="https://tvtun.com/f/1", name="Fail 1")
-        self.app.tvtun.entries.append(entry)
 
-        # Simulate a real automatic capture start to increment attempts
-        self.driver.monitor.mark_capture_started("fail1", entry)
+# ---------- Scenariul E: scanare eșuată (automată) ----------
 
-        future = Future()
-        future.set_exception(RuntimeError("Engine error"))
-        slot = ScanSlot(future, time.time(), manual=False, timeout=60)
+class TestFailedScan(TvTunDriverIntegrationTestCase):
+    def test_failed_automatic_scan_marks_dead_and_schedules_retry(self):
+        entry = self._entry("e", "https://tvtun.com/canal/?url=e", "E")
+        # O captură automată începe: Monitor crește attempts și goliște refresh_due.
+        self.driver.monitor.mark_capture_started("e", entry)
+        self.assertEqual(entry.attempts, 1)
+        self.assertEqual(entry.refresh_due, "")
 
-        self.driver._scan_finished("fail1", slot)
+        self._finish("e", None, exception=RuntimeError("engine a căzut"))
 
+        # Efectele reale de eșec: starea ST_DEAD + detaliul + planificarea retry-ului.
         self.assertEqual(entry.status, ST_DEAD)
-        self.assertIn("Engine error", entry.detail)
-        self.assertEqual(entry.attempts, 1) # first attempt failed
-        self.assertTrue(entry.refresh_due) # should have scheduled retry
+        self.assertIn("engine a căzut", entry.detail)
+        self.assertTrue(entry.last_check, "ultima verificare e marcată")
+        # Prima avarie: «outage» -> refresh_due e programat, next_check e golit.
+        self.assertTrue(entry.refresh_due, "reîncercarea e programată")
+        self.assertEqual(entry.next_check, "")
+        # Încercarea e păstrată (nu e o anulare).
+        self.assertEqual(entry.attempts, 1)
+        # Un canal LIVE eșuat nu declanșează sincronizare.
         self.app.central_sync.sync_source.assert_not_called()
 
-    def test_scenario_f_cancelled_future(self):
-        """Scenario F: Cancelled Future -> abort_capture, no Central Sync."""
-        entry = TvTunEntry(key="cancel1", url="https://tvtun.com/c/1", name="Cancel 1")
-        entry.attempts = 1 # pretend it was started
-        self.app.tvtun.entries.append(entry)
 
-        future = Future()
-        future.cancel()
-        slot = ScanSlot(future, time.time(), manual=False, timeout=60)
+# ---------- Scenariul F: Future anulat ----------
 
-        self.driver._scan_finished("cancel1", slot)
+class TestCancelledFuture(TvTunDriverIntegrationTestCase):
+    def test_cancelled_automatic_capture_rolls_back_attempt(self):
+        entry = self._entry("f", "https://tvtun.com/canal/?url=f", "F")
+        self.driver.monitor.mark_capture_started("f", entry)
+        self.assertIn("f", self.driver.monitor.inflight)
+        self.assertEqual(entry.attempts, 1)
 
-        # entry.attempts should be restored to 0 by abort_capture
+        self._finish("f", None, cancel=True)
+
+        # Anularea automată apasă `Monitor.abort_capture()`:
+        # - canalul iese din `inflight`;
+        # - încercarea se restituie (attempts - 1);
+        # - `refresh_due` e repus pentru a relua când se reactivează.
+        self.assertNotIn("f", self.driver.monitor.inflight)
         self.assertEqual(entry.attempts, 0)
+        self.assertEqual(entry.refresh_due, _iso(self.clock()))
+        # Nu se aplică niciun rezultat (n-a existat) și nu se sincronizează.
+        self.assertEqual(entry.last_scan, "")
         self.app.central_sync.sync_source.assert_not_called()
+
+    def test_cancelled_manual_capture_does_not_roll_back(self):
+        entry = self._entry("fm", "https://tvtun.com/canal/?url=fm", "FM")
+        # O scanare manuală nu numără încercare (mark_capture_started nu e apelat).
+        self.assertNotIn("fm", self.driver.monitor.inflight)
+        self.assertEqual(entry.attempts, 0)
+
+        self._finish("fm", None, cancel=True, manual=True)
+
+        # Anularea manuală: nu se aplică rollback-ul automat, nu se sincronizează,
+        # și starea de planificare rămâne neschimbată.
+        self.assertEqual(entry.attempts, 0)
+        self.assertEqual(entry.refresh_due, "")
+        self.assertEqual(entry.last_scan, "")
+        self.app.central_sync.sync_source.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
