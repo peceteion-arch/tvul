@@ -1,0 +1,280 @@
+# PASUL 3C.6 — Validarea finală a efectelor TvTun și a ciclului UI
+
+Acționează ca un Senior Python Developer. Continuă implementarea existentă din repository. Ai responsabilitatea să verifici codul real, să construiești fixture-uri corecte și să testezi comportamentul efectiv, nu doar apelurile unor mock-uri.
+
+## REGULĂ GENERALĂ
+
+Nu relua și nu rescrie testele deja corecte din PASUL 3C.
+
+Înainte de modificări:
+1. Inspectează structura actuală a testelor și identifică fișierele existente.
+2. Citește implementarea reală din:
+   - `central_sync/integration/service.py`
+   - `central_sync/tests/test_integration.py`
+   - `tvtester/ui/tvtun_driver.py`
+   - `tvtester/catalog/tvtun_store.py`
+   - `tvtester/catalog/monitor.py`
+   - `tvtester/ui/app.py`
+   - testele existente pentru TvTun și App.
+3. Identifică exact ce este deja testat și ce lipsește.
+4. Nu presupune că numele sau locațiile testelor sunt cele dintr-un raport anterior.
+
+Nu modifica funcționalități de producție dacă nu identifici o problemă concretă.
+
+## 1. CentralSyncService — verificarea ordinii operațiilor
+
+Fișier existent: `central_sync/tests/test_integration.py`
+
+Testele existente acoperă deja:
+- coalescing;
+- o singură resincronizare suplimentară;
+- actualizarea datelor locale între două payload-uri;
+- tranziția dintre worker activ și slot eliberat;
+- lipsa execuțiilor simultane pentru aceeași sursă;
+- independența surselor;
+- comportamentul după `mark_closing()`.
+
+Păstrează aceste teste. Nu le rescrie.
+
+Adaugă doar dacă lipsește o verificare deterministă a ordinii efective:
+
+`adapter.build_payload()` → `client.send_sync_payload()` → înregistrarea rezultatului în log queue.
+
+Cerințe:
+- instrumentează metodele reale existente;
+- înregistrează ordinea într-o structură thread-safe;
+- verifică faptul că mesajul INFO de succes este introdus în coadă numai după terminarea trimiterii;
+- verifică și cazul în care trimiterea eșuează: nu trebuie înregistrat mesaj INFO de succes;
+- nu confunda ordinea apelurilor cu simpla verificare a existenței mesajelor.
+
+Nu modifica implementarea `CentralSyncService` dacă testul confirmă comportamentul actual.
+
+## 2. TvTun — teste reale pentru efectele scanării
+
+Creează un fișier dedicat de integrare pentru driver, în locația potrivită structurii reale a repository-ului.
+
+Obiectiv: execută efectiv `TvTunDriver._scan_finished()` și verifică modificările reale produse în obiecte.
+
+Folosește:
+- `TvTunDriver` real;
+- `TvTunStore` real;
+- `TvTunEntry` real;
+- `TvTunItem` real unde este cazul;
+- `Monitor` real, construit cu o politică validă;
+- `ScanSlot` real;
+- `concurrent.futures.Future` controlat.
+
+Nu folosi `MagicMock` generic drept `TvTunEntry`, `TvTunItem` sau `Monitor`.
+
+Pentru dependențele externe UI/Chrome/logging/verificare HTTP, folosește stub-uri sau mock-uri strict limitate la operațiile externe. Metoda `_scan_finished()` și logica de monitorizare trebuie să rămână reale.
+
+### Scenariul A — LIVE HTTPS
+
+Construiește o intrare LIVE cu un rezultat valid HTTPS.
+
+Verifică:
+- `entry.live_url`;
+- `entry.live_referer`;
+- `entry.mode`;
+- `entry.last_scan`;
+- apelul `entry.apply_scan()` prin efectele sale reale;
+- declanșarea verificării LIVE prin `_spawn_check()`;
+- apelul `central_sync.sync_source("tvtun")` exact o dată.
+
+Nu presupune că `entry.status` devine ST_OK imediat: verificarea HTTP este asincronă. Verifică starea conform momentului real din flux.
+
+### Scenariul B — LIVE HTTP
+
+Aceleași verificări pentru un URL HTTP valid.
+
+Confirmă un singur apel Central Sync.
+
+### Scenariul C — LIVE URL invalid
+
+Rezultatul are modul LIVE, dar URL-ul nu este HTTP/HTTPS valid.
+
+Verifică:
+- nu se declanșează Central Sync;
+- nu se publică un stream invalid;
+- starea intrării corespunde logicii reale din `apply_scan()` și driver.
+
+### Scenariul D — VOD cu programe
+
+Construiește o intrare reală și un rezultat VOD cu programe, inclusiv cel puțin un item cu stream rezolvat.
+
+Verifică:
+- `entry.mode == MODE_VOD`;
+- lista `entry.items`;
+- `prog_id`, `title`, `stream_url` și `referer`;
+- `resolved_at` este populat pentru streamul rezolvat;
+- starea și planificarea canalului sunt actualizate prin `apply_check()` și `Monitor.on_check()`;
+- nu se declanșează `central_sync.sync_source("tvtun")`.
+
+Nu confunda rezolvarea streamului VOD cu verificarea HTTP a streamului.
+
+### Scenariul E — scanare eșuată
+
+Folosește un Future care produce o excepție reală la `result()`.
+
+Verifică efectele reale:
+- `entry.apply_check(ST_DEAD, ...)`;
+- actualizarea `last_check` și `detail`;
+- comportamentul `Monitor.on_capture_result()` pentru o scanare automată;
+- actualizarea `attempts`, `refresh_due`, `next_check` sau a celorlalte câmpuri numai conform ramurii reale executate;
+- zero apeluri Central Sync.
+
+### Scenariul F — Future anulat
+
+Folosește un Future anulat efectiv.
+
+Verifică:
+- metoda iese pe ramura de anulare;
+- pentru scanarea automată se execută `Monitor.abort_capture()` și se restituie încercarea conform implementării;
+- pentru scanarea manuală se păstrează comportamentul specific acesteia;
+- nu se execută `apply_scan()` pentru un rezultat inexistent;
+- zero apeluri Central Sync.
+
+### Calitatea fixture-urilor
+
+Constructorii și valorile pentru setări trebuie să fie compatibili cu `policy_from_settings()` și `MonitorPolicy`.
+
+Nu modifica semnăturile claselor de producție pentru a simplifica fixture-urile.
+
+Nu transforma testele în verificări artificiale ale unor funcții apelate separat. Trebuie executată metoda reală `_scan_finished()`.
+
+## 3. App — verificarea reală a ciclului root.after()
+
+Extinde testele existente sau creează un fișier dedicat, în funcție de structura reală.
+
+Testează metodele reale din `tvtester/ui/app.py`.
+
+Poți folosi `App.__new__(App)` pentru a evita inițializarea ferestrei Tkinter.
+
+### Test A — worker activ
+
+Apelează `_await_shutdown(deadline)` cu:
+- `browser.is_alive()` întorcând True sau workerii activi;
+- un `root.after()` observabil;
+- un deadline încă neexpirat.
+
+Verifică:
+- se programează următoarea verificare prin `root.after(100, ...)`;
+- callback-ul programat este `_await_shutdown`;
+- deadline-ul este transmis corect;
+- `root.destroy()` nu este apelat;
+- metoda nu blochează și nu folosește `join()` sau `sleep()`.
+
+### Test B — workerii terminați
+
+Apelează metoda reală cu:
+- `browser.is_alive()` False;
+- `central_sync.wait_for_workers_nonblocking()` True.
+
+Verifică:
+- `root.destroy()` este apelat exact o dată;
+- nu se programează inutil un nou `root.after()`.
+
+### Test C — deadline expirat
+
+Verifică comportamentul real când deadline-ul a expirat, dar un worker încă apare activ.
+
+Confirmă că metoda respectă limita de timp și finalizează închiderea conform implementării actuale.
+
+### Test D — logurile workerilor
+
+Verifică metoda reală `_drain_events()`:
+- există loguri în coada Central Sync;
+- nu există evenimente noi în coada principală;
+- metoda preia logurile și apelează `log_line()` din threadul care execută `_drain_events()`;
+- verifică thread ID-ul, nu doar existența apelului;
+- verifică reprogramarea normală prin `root.after()`.
+
+Nu executa `log_line()` din worker.
+
+Nu porni o fereastră Tkinter reală dacă testele pot verifica metoda fără display.
+
+## 4. EmbedTab — păstrează testele existente
+
+Testele existente pentru `EmbedTab._on_stream()` par să acopere ordinea operațiilor și scenariile URL.
+
+Nu le rescrie și nu modifica metoda de producție fără o problemă demonstrată.
+
+Verifică dacă sunt prezente:
+- `set_found()` înainte de `save_streams()`;
+- `save_streams()` înainte de `notify_stream_changed()`;
+- notificarea înainte de `sync_source("canale_tv_net")`;
+- HTTP valid;
+- HTTPS valid;
+- URL invalid;
+- lipsa unui canal activ sau a unei chei valide.
+
+Dacă toate sunt deja acoperite efectiv, raportează-le ca păstrate și nu crea teste duplicate.
+
+## 5. Restricții
+
+Nu modifica:
+- `central_sync/payload.py`;
+- `central_sync/client.py`;
+- `central_sync/orchestrator.py`;
+- adaptoarele și registry-ul;
+- descoperirea canalelor;
+- exportul M3U;
+- EPG;
+- formatul datelor locale;
+- funcționalitatea VOD/catch-up.
+
+Nu modifica logica de producție doar pentru a face testele mai ușor de scris.
+
+Nu elimina teste existente.
+Nu suprima excepții.
+Nu introduce dependențe noi.
+Nu folosi `sleep()` ca mecanism de sincronizare.
+Nu raporta teste neexecutate ca fiind trecute.
+Nu începe PASUL 3D.
+Nu face commit.
+
+Dacă identifici o problemă reală în codul de producție, explică precis cauza, efectul și modificarea minimă necesară. Nu extinde refactorizarea în afara problemei.
+
+## 6. Rulare finală
+
+Rulează:
+
+`python -m unittest discover -s central_sync/tests -v`
+
+Rulează și întreaga suită `tvtester`, folosind configurația reală a proiectului pentru testele care necesită Xvfb/display.
+
+Nu schimba configurația testelor doar pentru a obține un rezultat verde.
+
+## 7. Raport obligatoriu
+
+Raportează separat:
+
+A. CentralSyncService:
+- testele existente păstrate;
+- testul de ordine adăugat sau motivul pentru care nu a fost necesar;
+- rezultatul verificării.
+
+B. TvTun:
+- fixture-urile reale folosite;
+- testele noi;
+- câmpurile de stare verificate efectiv;
+- scenariile LIVE, VOD, eșec și anulare.
+
+C. App:
+- testele reale pentru `_await_shutdown()`;
+- ramurile `root.after()` și `root.destroy()`;
+- verificarea thread-ului UI.
+
+D. EmbedTab:
+- testele existente păstrate;
+- acoperirea confirmată.
+
+E. Rezultatele rulării:
+- numărul exact de teste executate;
+- numărul de teste OK;
+- numărul de teste eșuate;
+- numărul de teste omise;
+- testele care nu au putut fi executate și motivul;
+- traceback integral pentru orice eroare.
+
+Nu declara PASUL 3C finalizat dacă există cerințe netestate sau teste eșuate.
