@@ -14,10 +14,9 @@ from concurrent.futures import Future
 from pathlib import Path
 from unittest import mock
 
-from central_sync.payload import PayloadBuilder
 from central_sync.sources.tvtun import TvtunAdapter
 from tvtester.catalog.entries import ST_DEAD, ST_OK, ST_UNKNOWN
-from tvtester.catalog.monitor import MonitorPolicy, _iso
+from tvtester.catalog.monitor import _iso
 from tvtester.catalog.quiet import QuietHours
 from tvtester.catalog.tvtun_store import MODE_LIVE, MODE_VOD, TvTunEntry, TvTunStore
 from tvtester.settings import Settings
@@ -95,6 +94,8 @@ class TvTunDriverIntegrationTestCase(unittest.TestCase):
 
     def _finish(self, key: str, result, *, manual: bool = False,
                 exception=None, cancel: bool = False) -> None:
+        """Reproduce exact starea post-`_harvest()`: slotul e eliminat din `driver.slots`
+        înainte de apelarea `_scan_finished()`, ca în fluxul real."""
         future: Future = Future()
         if cancel:
             self.assertTrue(future.cancel())
@@ -103,8 +104,10 @@ class TvTunDriverIntegrationTestCase(unittest.TestCase):
         else:
             future.set_result(result)
         slot = ScanSlot(future, self.clock(), manual=manual, timeout=60.0)
-        self.driver.slots[key] = slot
-        self.driver._scan_finished(key, slot)   # metoda REALĂ
+        # În fluxul real, `_harvest()` elimină slotul din dicționar înainte de a apela
+        # `_scan_finished()`. Reproduc această stare: nu lăsăm un slot artificial în `driver.slots`.
+        self.driver.slots.pop(key, None)
+        self.driver._scan_finished(key, slot)   # metoda REALĂ, cu starea post-harvest
 
     def payload_channels(self) -> list[dict]:
         """Payload real al sursei tvtun, construit cu `TvtunAdapter` + `PayloadBuilder`."""

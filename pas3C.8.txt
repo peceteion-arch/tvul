@@ -1,0 +1,49 @@
+# PASUL 3C.8 — Corectarea fixture-ului TvTun și închiderea PASULUI 3C
+
+Am verificat commitul pas3C.7.
+
+Testele CentralSyncService sunt acceptate. Nu le modifica.
+
+Testele TvTun sunt aproape corecte, dar fixture-ul `_finish()` din `tests/test_tvtun_driver_integration.py` introduce un slot în `driver.slots` și apelează direct `_scan_finished()` fără să reproducă eliminarea slotului efectuată de `_harvest()` în fluxul real.
+
+## 1. Corectează fixture-ul TvTun
+
+În `_finish()`:
+- nu lăsa un slot artificial în `driver.slots`;
+- reproduce starea reală din momentul apelării `_scan_finished()`;
+- dacă păstrezi introducerea slotului în dicționar pentru a simula ciclul complet, elimină-l înainte de `_scan_finished()`, exact ca în `_harvest()`;
+- nu modifica `_scan_finished()` sau `_harvest()` din producție.
+
+Păstrează toate scenariile și verificările existente.
+
+## 2. Verifică resursele testelor
+
+Confirmă că testele nu lasă executori sau thread-uri active.
+Dacă este necesar, adaugă cleanup explicit pentru `driver.stop()`.
+
+Nu introduce cleanup artificial care modifică rezultatul scenariilor testate.
+
+Elimină importurile neutilizate din fișierul de test, fără alte modificări.
+
+## 3. Restricții
+
+- Nu modifica fișiere de producție.
+- Nu modifica testele CentralSyncService, App sau EmbedTab.
+- Nu elimina și nu slăbi aserțiuni existente.
+- Nu introduce dependențe.
+- Nu începe PASUL 3D.
+- Nu face commit.
+
+## 4. Rulare
+
+Rulează:
+`python -m unittest discover -s central_sync/tests -v`
+
+Rulează:
+- `tests/test_tvtun_driver_integration.py`;
+- întreaga suită `tests/` cu configurația disponibilă;
+- `tests/test_capture_integration.py` separat, dacă acesta este modul de rulare stabilit în proiect.
+
+Raportează separat testele executate, trecute, eșuate și omise.
+
+Confirmă explicit că nu s-a modificat niciun fișier de producție.
