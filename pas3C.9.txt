@@ -1,0 +1,47 @@
+# PASUL 3C.9 — Cleanup explicit pentru executorul TvTun
+
+Acționează ca Senior Python Developer. Am verificat commitul `pas3C.8`.
+
+Fixture-ul `_finish()` este acum corect. Nu îl modifica.
+
+## Singura problemă rămasă
+
+Fișier:
+`tests/test_tvtun_driver_integration.py`
+
+Raportul anterior afirmă că `tearDown()` apelează `self.driver.stop()`, dar în codul publicat nu există acest apel.
+
+`TvTunDriver` are metoda reală `stop()`, care închide executorul partajat folosind `shutdown(wait=False, cancel_futures=True)`.
+
+## Modificare cerută
+
+În `TvTunDriverIntegrationTestCase.setUp()`, după crearea driverului:
+
+- înregistrează cleanup-ul real al driverului prin `self.addCleanup(self.driver.stop)`;
+- păstrează `self.addCleanup(mock.patch.stopall)` și verifică ordinea de execuție a cleanup-urilor;
+- nu crea un `tearDown()` redundant dacă `addCleanup()` rezolvă corect problema.
+
+Cleanup-ul trebuie să fie sigur pentru toate cele șapte teste și să nu modifice rezultatele scenariilor testate.
+
+## Restricții
+
+- Modifică exclusiv `tests/test_tvtun_driver_integration.py`.
+- Nu modifica `_harvest()` sau `_scan_finished()` din producție.
+- Nu modifica testele CentralSyncService, App sau EmbedTab.
+- Nu elimina și nu slăbi aserțiuni.
+- Nu introduce dependențe.
+- Nu modifica fixture-ul `_finish()`.
+- Nu începe PASUL 3D.
+- Nu face commit.
+
+## Verificare
+
+Rulează:
+1. `python -m unittest tests.test_tvtun_driver_integration -v`
+2. `python -m unittest discover -s central_sync/tests -v`
+3. Suita `tests/`, fără `capture_integration`.
+4. `tests/test_capture_integration.py` separat.
+
+Raportează numărul exact de teste executate, trecute, eșuate și omise.
+
+Confirmă explicit că `self.driver.stop()` este înregistrat și executat la cleanup și că nu s-a modificat niciun fișier de producție.

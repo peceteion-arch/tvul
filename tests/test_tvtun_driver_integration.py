@@ -80,6 +80,11 @@ class TvTunDriverIntegrationTestCase(unittest.TestCase):
         self.driver.monitor.clock = self.clock
         self.driver.monitor.rng = __import__("random").Random(42)   # jitter determinist
 
+        # Cleanup explicit: driver.stop() închide executorul partajat (shutdown(wait=False,
+        # cancel_futures=True)). Înregistrat ANE de stopall ca să ruleze cu codul real,
+        # iar după tmp.cleanup (LIFO: stopall -> driver.stop -> tmp.cleanup).
+        self.addCleanup(self.driver.stop)
+
         # Operațiile externe nu fac obiectul testului: le înlocuim strict.
         self._patch_spawn_check = mock.patch.object(self.driver, "_spawn_check")
         self._patch_spawn_vod = mock.patch.object(self.driver, "_spawn_vod_checks")
