@@ -1,0 +1,312 @@
+# PASUL 3D.1 — Fundația backendului central PHP + SQLite
+
+Acționează ca un **Senior PHP Backend Developer / Software Architect**. Implementează fundația tehnică a proiectului backend central, respectând strict arhitectura și constrângerile de mai jos.
+
+## 1. Context și separarea proiectelor
+
+Există deja un proiect scanner funcțional:
+
+- Scanner: `E:\tvtester`
+- Repository GitHub: `peceteion-arch/tvul`
+- Scannerul are implementat și aprobat modulul Python `central_sync/`.
+- Acest scanner va transmite ulterior date către backend prin HTTPS.
+
+Backendul trebuie creat complet separat:
+
+- Director nou: `E:\central-catalog`
+- Repository GitHub separat, care va fi creat ulterior dacă nu există deja.
+- Nu modifica absolut nimic în `E:\tvtester`.
+- Nu copia codul scannerului în backend.
+- Nu introduce cod PHP în repository-ul scannerului.
+
+## 2. Mediul tehnic confirmat
+
+Dezvoltarea locală și hostingul trebuie să fie compatibile cu:
+
+- PHP 8.0.30
+- PHP CLI, Windows x64, NTS
+- SQLite 3.33.0
+- PDO SQLite activ
+- Extensiile `pdo_sqlite` și `sqlite3` active
+
+PHP local este instalat în:
+
+`E:\RUN\php80\php.exe`
+
+Comanda de verificare:
+
+`E:\RUN\php80\php.exe -v`
+
+SQLite și PDO SQLite au fost deja testate și funcționează.
+
+Hostingul țintă este Namecheap Shared Hosting cu cPanel. Nu presupune existența unui VPS.
+
+## 3. Constrângeri obligatorii
+
+Folosește:
+
+- PHP nativ, fără framework.
+- PDO pentru accesul la SQLite.
+- SQLite ca bază de date.
+- Composer doar dacă există o justificare reală; preferabil fără dependențe externe.
+- Apache și `.htaccess`, compatibile cu hostingul cPanel.
+- PHP 8.0, fără sintaxă sau funcții introduse în versiuni ulterioare.
+
+Nu folosi:
+
+- Laravel, Symfony sau alte frameworkuri.
+- MySQL/MariaDB.
+- Redis.
+- Docker.
+- Node.js permanent.
+- VPS.
+- Servicii externe cu cost recurent.
+- Dependențe inutile.
+
+## 4. Structura proiectului
+
+Creează următoarea structură, ajustând numai dacă există o justificare arhitecturală concretă:
+
+```text
+E:\central-catalog\
+│
+├── public\
+│   ├── index.php
+│   └── .htaccess
+│
+├── src\
+│   ├── Database\
+│   │   └── Connection.php
+│   │
+│   ├── Http\
+│   │   ├── Request.php
+│   │   ├── Response.php
+│   │   └── Router.php
+│   │
+│   └── Support\
+│       └── Config.php
+│
+├── config\
+│   └── app.php
+│
+├── database\
+│   └── migrations\
+│
+├── var\
+│   └── .gitkeep
+│
+├── tests\
+│   └── smoke.php
+│
+├── .gitignore
+└── README.md
+```
+
+Nu crea acum module sau fișiere pentru funcționalități care nu fac parte din această etapă.
+
+## 5. Cerințe de implementare
+
+### A. Configurare
+
+Creează o configurare centralizată, fără secrete în repository.
+
+Cerințe:
+
+- Separă configurația aplicației de cod.
+- Permite configurarea căii bazei SQLite.
+- Permite configurarea mediului: development/production.
+- Nu introduce tokenuri, parole sau chei API fictive.
+- Nu expune informații interne prin răspunsuri HTTP.
+- Folosește valori implicite sigure.
+
+### B. Baza de date SQLite
+
+Implementează `Database\Connection`.
+
+Cerințe:
+
+- Folosește PDO cu driverul SQLite.
+- Activează `PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION`.
+- Activează `PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC`.
+- Activează `PRAGMA foreign_keys = ON`.
+- Gestionează corect erorile de conectare.
+- Creează directorul bazei de date dacă este necesar și dacă aplicația are permisiuni.
+- Nu crea încă tabele de business.
+- Nu crea utilizatori, canale, surse sau tokenuri în această etapă.
+
+Fișierul SQLite trebuie să rămână în afara directorului public.
+
+### C. HTTP
+
+Implementează componentele:
+
+- `Request`
+- `Response`
+- `Router`
+
+Cerințe:
+
+- Separă responsabilitățile.
+- Gestionează corect metoda HTTP și URI-ul.
+- Răspunsurile API trebuie să fie JSON.
+- Setează `Content-Type: application/json; charset=utf-8`.
+- Gestionează rutele inexistente cu HTTP 404.
+- Gestionează metodele nepermise cu HTTP 405.
+- Nu expune stack trace sau detalii interne.
+- Nu folosi `$_SERVER` direct în toate componentele; centralizează citirea cererii în `Request`.
+
+### D. Front controller
+
+`public/index.php` trebuie să fie punctul unic de intrare HTTP.
+
+Implementează momentan numai:
+
+`GET /api/health`
+
+Acest endpoint trebuie să:
+
+1. Verifice că aplicația poate încărca configurația.
+2. Verifice conexiunea la SQLite.
+3. Returneze JSON cu statusul serviciului și al bazei de date.
+4. Returneze HTTP 200 dacă verificările reușesc.
+5. Returneze HTTP 503 dacă baza de date nu este disponibilă.
+6. Nu returneze calea absolută a bazei sau detalii interne.
+
+Nu implementa încă endpointul `/api/scanner/sync`.
+
+### E. Securitate de bază
+
+Configurează:
+
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: no-referrer`
+- dezactivarea afișării erorilor în producție;
+- logarea erorilor în afara răspunsurilor HTTP;
+- protejarea fișierelor și directoarelor private prin configurația Apache.
+
+Nu crea reguli care să blocheze funcționarea API-ului.
+
+### F. Apache și hosting
+
+Creează `.htaccess` în `public/`.
+
+Cerințe:
+
+- Rewrite către `index.php` pentru rutele API.
+- Permite accesul direct la fișierele publice existente.
+- Nu permite accesarea directoarelor private.
+- Nu presupune că putem modifica configurația globală Apache.
+- Document root-ul recomandat pentru hosting trebuie să fie directorul `public/`.
+
+În README explică limpede cum trebuie configurat document root-ul în cPanel.
+
+Dacă hostingul nu permite schimbarea document root-ului, documentează o alternativă sigură, fără a expune `src`, `config`, `database` sau `var`.
+
+## 6. Teste
+
+Nu instala PHPUnit sau alte frameworkuri de testare.
+
+Creează `tests/smoke.php`, executabil cu:
+
+```powershell
+E:\RUN\php80\php.exe tests\smoke.php
+```
+
+Testează cel puțin:
+
+1. Încărcarea configurației.
+2. Crearea conexiunii SQLite.
+3. Activarea foreign keys.
+4. Executarea unei interogări SQLite simple.
+5. Serializarea unui răspuns JSON.
+6. Înregistrarea și rezolvarea unei rute.
+7. Răspuns 404 pentru rută inexistentă.
+8. Răspuns 405 pentru metodă nepermisă.
+9. Verificarea endpointului health în condiții de succes.
+10. Comportamentul când conexiunea SQLite nu poate fi realizată.
+
+Testele trebuie să folosească o bază temporară, nu o bază de producție.
+
+Adaugă verificări pentru toate fișierele PHP:
+
+```powershell
+Get-ChildItem -Recurse -Filter *.php | ForEach-Object {
+    E:\RUN\php80\php.exe -l $_.FullName
+}
+```
+
+Dacă este nevoie, adaptează comanda pentru a exclude directoarele care nu conțin cod PHP.
+
+## 7. README
+
+Documentează:
+
+- scopul backendului;
+- arhitectura directoarelor;
+- cerințele PHP și SQLite;
+- configurarea locală;
+- rularea testelor;
+- pornirea serverului PHP local pentru verificare;
+- endpointul `/api/health`;
+- configurarea pe Namecheap/cPanel;
+- permisiunile necesare pentru directorul `var`;
+- faptul că baza de date trebuie păstrată în afara document root-ului.
+
+Pentru testare locală poți folosi serverul integrat PHP:
+
+```powershell
+E:\RUN\php80\php.exe -S 127.0.0.1:8080 -t public
+```
+
+Nu îl prezenta ca server de producție.
+
+## 8. Ce NU trebuie implementat acum
+
+Nu implementa:
+
+- autentificarea scannerului;
+- Bearer token;
+- utilizatori;
+- administratori;
+- catalogul de canale;
+- surse și streamuri;
+- endpointul `/api/scanner/sync`;
+- procesarea payloadurilor Python;
+- idempotency și scan ID;
+- preferințe individuale pentru canale;
+- playlist M3U;
+- tokenuri de playlist;
+- stream proxy;
+- interfață web de administrare;
+- funcționalități VOD sau catch-up.
+
+Acestea vor fi etape separate, după verificarea fundației.
+
+## 9. Reguli de lucru
+
+1. Inspectează mai întâi dacă `E:\central-catalog` există și dacă are deja fișiere. Nu suprascrie orbește conținut existent.
+2. Dacă directorul nu există, creează proiectul acolo.
+3. Implementează complet cerințele acestei etape.
+4. Nu modifica `E:\tvtester`.
+5. Nu crea fișiere `.txt` pentru rapoarte.
+6. Nu face commit și nu publica nimic pe GitHub.
+7. Nu introduce cod pentru etapele următoare.
+8. Nu ascunde teste eșuate și nu raporta succes fără executarea efectivă a testelor.
+
+## 10. Raport final obligatoriu
+
+La final prezintă concis:
+
+1. Fișiere create.
+2. Fișiere modificate, dacă există.
+3. Arhitectura implementată.
+4. Versiunea PHP utilizată efectiv la teste.
+5. Rezultatul fiecărui test.
+6. Rezultatul lint pentru toate fișierele PHP.
+7. Orice problemă rămasă.
+8. Comanda exactă prin care pot porni local backendul.
+
+**Criteriu de acceptare:** fundația PHP trebuie să funcționeze local pe PHP 8.0.30 cu SQLite 3.33.0, fără dependențe inutile, fără expunerea fișierelor private și fără nicio modificare în scannerul existent.
+
+Execută acum PASUL 3D.1. Nu te opri după analiză și nu cere confirmare pentru operațiunile incluse explicit în această etapă.
