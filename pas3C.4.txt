@@ -1,6 +1,6 @@
 # PASUL 3C.4 — Teste deterministe și validarea finală a integrării
 
-Acționează ca un senior Python developer. Verifică implementarea actuală din commitul `094a0291d88cb94a8f325bd1cfb7104c64a3bbf7`.
+Acționează ca un senior Python developer. Verifică implementarea actuală
 
 Scopul este să închidem PASUL 3C prin teste reale, deterministe și relevante. Nu rescrie arhitectura și nu modifica funcționalități fără o problemă demonstrată.
 
@@ -35,6 +35,7 @@ Obligatoriu:
 7. După `mark_closing()`, nu se execută resincronizări programate.
 
 Cerințe tehnice:
+
 - Folosește `threading.Event`, `Barrier` sau alte mecanisme deterministe.
 - Nu folosi `sleep()` ca mecanism principal de sincronizare.
 - Nu considera simpla numărare a threadurilor o dovadă că nu există execuții concurente.
@@ -48,6 +49,7 @@ Testele trebuie să exercite efectiv `TvTunDriver._scan_finished()`.
 În prezent, driverul este construit cu un `MagicMock` incomplet. Nu modifica codul de producție doar pentru a acomoda mock-uri greșite.
 
 Construiește fixture-uri compatibile cu implementarea reală:
+
 - setări cu tipurile și valorile necesare pentru `Monitor`;
 - `TvTunEntry` construit cu parametrii reali;
 - store cu metodele reale necesare sau un stub compatibil;
@@ -55,6 +57,7 @@ Construiește fixture-uri compatibile cu implementarea reală:
 - `Future` controlat pentru fiecare scenariu.
 
 Teste obligatorii:
+
 - LIVE HTTPS valid: un apel `sync_source("tvtun")`;
 - LIVE HTTP valid: un apel;
 - LIVE URL invalid: zero apeluri;
@@ -71,6 +74,7 @@ Fișier: `tvtester/ui/app.py`
 Testele trebuie să invoce metodele reale ale clasei `App`, nu să reproducă logica acestora în test.
 
 Verifică:
+
 - `_drain_events()` preia logurile chiar dacă nu există evenimente noi;
 - `log_line()` este apelat din threadul UI, nu din worker;
 - `_await_shutdown()` nu folosește `join()` sau `sleep()`;
@@ -95,6 +99,7 @@ Verifică ordinea apelurilor:
 4. `central_sync.sync_source("canale_tv_net")`
 
 Verifică și:
+
 - URL HTTP valid;
 - URL HTTPS valid;
 - URL invalid: nu se declanșează sincronizarea;
@@ -114,6 +119,7 @@ Nu modifica ordinea funcțională existentă dacă este corectă.
 ## 7. Limitele modificărilor
 
 Nu modifica:
+
 - `central_sync/payload.py`
 - `central_sync/client.py`
 - `central_sync/orchestrator.py`
@@ -137,6 +143,7 @@ Rulează:
 Rulează și întreaga suită de teste `tvtester`.
 
 Raportează exact:
+
 - fișierele funcționale modificate;
 - fișierele de test modificate;
 - testele noi și comportamentul real verificat;
