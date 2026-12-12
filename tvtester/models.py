@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from .config import TVTUN_BASE_URL
 
@@ -73,6 +73,23 @@ class TvTunChannelResult:
     live_url: str = ""
     live_referer: str = TVTUN_BASE_URL
     vod_items: list[TvTunVodItem] = field(default_factory=list)
+
+
+class StreamCandidate(NamedTuple):
+    """Un URL alternativ de stream păstrat pentru o sursă (descoperit prin trafic).
+
+    Câmpurile `frame_url` și `initiator_url` sunt goale dacă informația nu e disponibilă
+    (Playwright nu o raportează). Nicio valoare nu conține credențiale.
+    """
+
+    url: str
+    referer: str
+    method: str
+    status: int
+    content_type: str
+    resource_type: str
+    frame_url: str = ""
+    initiator_url: str = ""
 
 
 class BrowserNotRunning(RuntimeError):

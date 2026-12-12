@@ -164,7 +164,7 @@ class CanaleTvMixin:
         tabul principal. Tabul se închide mereu (timeout, eroare sau anulare).
         Întoarce {"url", "referer", "reason"}; `url` gol = nimic prins, `reason` spune de ce.
         """
-        result = {"url": "", "referer": "", "reason": ""}
+        result = {"url": "", "referer": "", "reason": "", "candidates": []}
 
         if not is_http_url(channel_url):
             result["reason"] = "URL invalid"
@@ -195,6 +195,21 @@ class CanaleTvMixin:
             result.update(url=url, referer=referer, reason="")
         elif not result["reason"]:
             result["reason"] = why
+        # Candidați alternativi (HLS/DASH + XHR/FETCH HTML), păstrați pentru pasul de
+        # alegea (FFprobe). NU se suprascrie URL-ul din catalog aici — doar se raportează.
+        result["candidates"] = [
+            {
+                "url": c.url,
+                "referer": c.referer,
+                "method": c.method,
+                "status": c.status,
+                "content_type": c.content_type,
+                "resource_type": c.resource_type,
+                "frame_url": c.frame_url,
+                "initiator_url": c.initiator_url,
+            }
+            for c in capture.candidates
+        ]
         return result
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:

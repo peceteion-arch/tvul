@@ -105,6 +105,15 @@ STREAM_CONTENT_TYPE_RE = re.compile(
 DECOY_MARKERS = ("tiktokcdn", "tiktok-obj-tx")
 LOG_XHR_FETCH = True
 LOG_WASM_AND_MEDIA_FETCH = True
+
+# Pas 1 (descoperire): observarea candidaților alternativi de stream.
+# - LOG_CANDIDATE_MEDIA: păstrează răspunsurile media (mpegurl/mp2t/dash/video-/audio-),
+#   indiferent de resource type (acestea includ și manifestele/segmentele deja cunoscute).
+# - LOG_CANDIDATE_HTML: păstrează răspunsurile XHR/FETCH/document de tip HTML care au
+#   extensie de pagina/stream (ex. .htm/.m3u8) — caz DIGI SPORT 1.
+# Ambele sunt doar OBSERVAȚIE: nu aleg streamul, nu suprascriu catalogul, nu descarc corpuri.
+LOG_CANDIDATE_MEDIA = True
+LOG_CANDIDATE_HTML = True
 XHR_FETCH_SKIP_RE = re.compile(
     r"google|gstatic|doubleclick|googletagmanager|analytics|adsystem|prebid|rubicon|pubmatic|criteo|openx|tiktokcdn",
     re.IGNORECASE,

@@ -21,6 +21,7 @@ from ..config import (
 )
 from ..models import Kind
 from ..util import first_line, is_http_url, shorten
+from .candidates import mask_url
 
 
 class SnifferMixin:
@@ -121,8 +122,28 @@ class SnifferMixin:
             if not XHR_FETCH_SKIP_RE.search(url):
                 self._emit_limited(
                     Kind.NETWORK,
-                    f"{response.request.resource_type.upper()} [{response.status} | {ct_short or 'unknown'}]: {url}",
+                    f"{response.request.resource_type.upper()} [{response.status} | {ct_short or 'unknown'}]: "
+                    f"{mask_url(url)}",
                 )
+                self._observe_candidate(response, path, ct_lower)
+
+    def _observe_candidate(self, response, path: str, ct_lower: str) -> None:
+        """Descoperire: identifică URL-uri candidate alternative (XHR/FETCH HTML).
+
+        Nu e o hotărâre de stream — doar o observare logată (metadate, URL mascat
+        la credențiale). Adevăratul set de candidați al unei capturi stă în
+        `Capture.candidates` (module `engine/candidates.py`).
+        """
+        from .candidates import is_candidate_response
+
+        if not is_candidate_response(
+            response.request.resource_type, ct_lower, path, response.status
+        ):
+            return
+        self._emit_limited(
+            Kind.NETWORK,
+            f"CANDIDAT stream [{response.request.resource_type} | {response.status}]: {mask_url(path)}",
+        )
 
 
     async def _inspect_manifest(self, url: str, referer: str) -> None:

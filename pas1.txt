@@ -1,0 +1,49 @@
+Lucrezi în repository-ul `tvul`, directorul `E:\tvtester`.
+
+Acționează ca un senior Python developer. Implementează PRIMUL PAS: descoperirea și păstrarea candidaților alternativi de stream.
+
+Fișiere de analizat și modificat:
+- `tvtester/engine/sniffer.py`
+- `tvtester/engine/capture.py`
+- `tvtester/sources/canale_tv.py`
+- testele existente pentru sniffer și capture.
+
+Context:
+- Aplicația folosește Google Chrome și Playwright.
+- Există deja detectarea manifestelor HLS/DASH.
+- Răspunsurile XHR `200 text/html` sunt în prezent doar afișate în log.
+- Pentru DIGI SPORT 1, un URL `.htm` de pe `cdn.akamaisqli.site` a pornit efectiv în VLC folosind Referer `https://canale-tv.net/`.
+- Playerul Chrome folosește `blob:` ca src.
+- FFprobe este instalat la `C:\ffmpeg\bin\ffprobe.exe`.
+- FFmpeg este așteptat la `C:\ffmpeg\bin\ffmpeg.exe`.
+
+Cerințe:
+
+1. Păstrează integral mecanismul actual de capturare HLS/DASH.
+2. Extinde observarea traficului pentru a identifica URL-uri candidate alternative, inclusiv răspunsuri XHR/FETCH `text/html`.
+3. Nu considera automat un răspuns HTTP 200 drept stream.
+4. Păstrează pentru fiecare candidat:
+   - URL;
+   - Referer;
+   - metoda HTTP;
+   - status;
+   - Content-Type;
+   - resource type;
+   - frame/initiator, dacă informația este disponibilă.
+5. Analizează atașarea Chrome DevTools Protocol la pagina Chrome existentă. Nu porni un al doilea browser.
+6. Evită capturarea și logarea Cookie, Authorization și a tokenurilor. Maschează parametrii sensibili.
+7. Nu descărca arbitrar corpuri HTML mari sau conținut binar.
+8. Asigură-te că evenimentele din iframe sunt observate.
+9. Nu suprascrie URL-ul din catalog în această etapă.
+10. Nu integra încă FFprobe sau FFmpeg.
+11. Nu modifica `recheck.py`, monitorizarea automată sau exportul M3U.
+12. Adaugă teste unitare pentru clasificarea și păstrarea candidaților.
+
+IMPORTANT:
+- Înainte de modificare, inspectează implementarea și testele existente.
+- Păstrează compatibilitatea cu evenimentele `STREAM` existente.
+- Nu face refactorizări generale.
+- Nu modifica fișiere care nu sunt necesare.
+- Rulează testele relevante și raportează rezultatele exacte.
+
+La final, prezintă fișierele modificate, comportamentul nou, testele executate și eventualele limitări. Nu trece la pasul FFprobe/FFmpeg.

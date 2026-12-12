@@ -12,6 +12,8 @@ import re
 from playwright.async_api import Page
 
 from ..config import DECOY_MARKERS, MANIFEST_RE, SEGMENT_RE
+from ..models import StreamCandidate
+from .candidates import CandidateCollector, is_candidate_response, mask_url
 
 # După primul manifest mai așteptăm puțin: câștigă ultimul manifest valid
 # (la fel ca în tabul Embed, unde contează ultimul eveniment STREAM).
@@ -49,6 +51,13 @@ class Capture:
         self.hits = 0                                # manifeste + segmente observate
         self.first_manifest = asyncio.Event()
         self._seen: set[str] = set()
+        # Candidați alternativi de stream (HLS/DASH + XHR/FETCH HTML); NU suprascriu catalogul.
+        self._candidates = CandidateCollector()
+
+    @property
+    def candidates(self) -> list[StreamCandidate]:
+        """URL-uri alternative păstrate pentru captură (HLS/DASH + XHR/FETCH HTML)."""
+        return self._candidates.candidates
 
     def on_response(self, response) -> None:
         # Handler de eveniment Playwright: nu are voie să arunce.
@@ -70,8 +79,31 @@ class Capture:
                 self._seen.add(path)
                 self.manifests.append((url, response.request.headers.get("referer", "")))
                 self.first_manifest.set()
+
+            self._collect_candidate(response, path, content_type)
         except Exception:  # noqa: BLE001
             pass
+
+    def _collect_candidate(self, response, path: str, content_type: str) -> None:
+        """Păstrează candidații alternativi (media + HTML/XHR/FETCH).
+
+        Nu afectează manifestele; e o extensie de observare. Headerii sensibili nu se
+        citesc aici — doar URL, referer, metodă, status, content-type, resource type,
+        frame. Răspunsurile HTML mari nu se descarcă (metadate doar).
+        """
+        if not is_candidate_response(
+            response.request.resource_type, content_type, path, response.status
+        ):
+            return
+        self._candidates.from_response(
+            response,
+            content_type=content_type,
+            path=path,
+            resource_type=response.request.resource_type,
+            referer=response.request.headers.get("referer", ""),
+            method=response.request.method,
+            status=response.status,
+        )
 
 
 async def wait_manifest(capture: Capture, seconds: float) -> bool:
