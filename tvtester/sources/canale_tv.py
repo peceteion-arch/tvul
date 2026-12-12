@@ -31,6 +31,7 @@ from ..engine.capture import (
     pick_real_manifest,
 )
 from ..engine.cdp import CdpObserver
+from ..engine.candidates import mask_url
 from ..js import JS_OPEN_IFRAME, JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
 from ..models import Channel, Kind
 from ..util import first_line, is_http_url
@@ -149,25 +150,13 @@ class CanaleTvMixin:
 
             # Raportează candidații descoperiți (fără a suprascrie catalogul).
             # Verdictul playerului nu e afectat — e doar o informare adițională.
-            cands = [
-                {
-                    "url": c.url,
-                    "referer": c.referer,
-                    "method": c.method,
-                    "status": c.status,
-                    "content_type": c.content_type,
-                    "resource_type": c.resource_type,
-                    "frame_url": c.frame_url,
-                    "initiator_url": c.initiator_url,
-                }
-                for c in capture.candidates
-            ]
+            # URL-urile sunt mascate în mesajul de log (cerința 5, pas4);
+            # `url_full` din `data` păstrează URL-ul original pentru validare.
+            cands = self._candidate_dicts(capture)
             if cands:
                 self._emit(
                     Kind.CANDIDATES,
-                    f"{len(cands)} candidate stream descoperite: "
-                    + "; ".join(f"{c['resource_type']} [{c['status']}] {c['url']}"
-                               for c in cands[:5]),
+                    self._candidate_message(cands),
                     data={"activity": "embed", "candidates": cands},
                 )
         finally:
@@ -212,6 +201,38 @@ class CanaleTvMixin:
     # --------------------------------------------------------
     # CAPTURĂ ÎN TAB PROPRIU (pentru reîmprospătarea în masă)
     # --------------------------------------------------------
+
+    @staticmethod
+    def _candidate_dicts(capture: Capture) -> list[dict]:
+        """Serișcizează candidații: `url` e mascat la afișare/log, `url_full`
+        e URL-ul original (pentru validarea ulterioară — pasul FFprobe).
+
+        `initiator_url` și `frame_url` pot conține tokenuri; sunt mascate la
+        fel. `referer` NU e mascat (e public, nu un secret).
+        """
+        out: list[dict] = []
+        for c in capture.candidates:
+            out.append({
+                "url": mask_url(c.url),
+                "url_full": c.url,
+                "referer": c.referer,
+                "method": c.method,
+                "status": c.status,
+                "content_type": c.content_type,
+                "resource_type": c.resource_type,
+                "frame_url": mask_url(c.frame_url),
+                "initiator_url": mask_url(c.initiator_url),
+            })
+        return out
+
+    @staticmethod
+    def _candidate_message(cands: list[dict]) -> str:
+        """Mesajul uman de log: doar URL-uri mascate (cerința 5, pas4)."""
+        return (
+            f"{len(cands)} candidate stream descoperite: "
+            + "; ".join(f"{c['resource_type']} [{c['status']}] {c['url']}"
+                       for c in cands[:5])
+        )
 
     async def _capture_stream(self, channel_url: str, timeout_s: float = 45.0) -> dict:
         """Deschide canalul într-un TAB NOU, prinde streamul și ÎNCHIDE tabul.
@@ -259,19 +280,8 @@ class CanaleTvMixin:
             result["reason"] = why
         # Candidați alternativi (HLS/DASH + XHR/FETCH HTML), păstrați pentru pasul de
         # alegea (FFprobe). NU se suprascrie URL-ul din catalog aici — doar se raportează.
-        result["candidates"] = [
-            {
-                "url": c.url,
-                "referer": c.referer,
-                "method": c.method,
-                "status": c.status,
-                "content_type": c.content_type,
-                "resource_type": c.resource_type,
-                "frame_url": c.frame_url,
-                "initiator_url": c.initiator_url,
-            }
-            for c in capture.candidates
-        ]
+        # `url` e mascat la log; `url_full` e URL-ul original pentru validare.
+        result["candidates"] = self._candidate_dicts(capture)
         return result
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:

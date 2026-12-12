@@ -1,0 +1,111 @@
+Acționează ca un senior Python developer. Lucrezi în `E:\tvtester`, repository `peceteion-arch/tvul`.
+
+Inspectează codul actual din commitul `pas3` și repară exclusiv problemele identificate în audit. Nu reimplementa funcționalitățile deja existente și nu face refactorizări generale.
+
+OBIECTIV: stabilizarea capturării CDP reale din Google Chrome, în special pentru iframe-ul canalului și URL-urile alternative `.htm`.
+
+### 1. Corelarea ExtraInfo – ordine nedeterministă
+
+Chrome nu garantează ordinea dintre:
+- Network.requestWillBeSent
+- Network.requestWillBeSentExtraInfo
+
+Verifică și repară `CdpCorrelator`, astfel încât metadatele să nu se piardă indiferent de ordine.
+
+Testează ambele secvențe:
+A. requestWillBeSent → requestWillBeSentExtraInfo.
+B. requestWillBeSentExtraInfo → requestWillBeSent.
+
+Verifică după ambele evenimente că URL-ul, metoda, Referer-ul și Content-Type-ul disponibil sunt păstrate.
+
+Dacă ExtraInfo vine primul, `on_request_will_be_sent()` nu trebuie să reconstruiască intrarea pierzând metadatele existente.
+
+### 2. Respectarea protocolului CDP real
+
+Elimină presupunerea că `requestWillBeSentExtraInfo` furnizează `initiator`.
+
+Initiator-ul trebuie extras din `requestWillBeSent`.
+
+Folosește payload-uri conforme cu Chrome DevTools Protocol actual.
+
+Nu inventa câmpuri pentru a face testele să treacă.
+
+Verifică și `responseReceived` și citirea case-insensitive a header-elor de răspuns.
+
+### 3. Corelarea iframe-urilor în timp real
+
+Problema actuală: `register_frames()` se execută înainte ca iframe-ul canalului să fie creat.
+
+Corectează maparea `frameId` → URL astfel încât să funcționeze și după crearea și navigarea iframe-ului.
+
+Poți folosi evenimentele CDP Page corespunzătoare, inclusiv `Page.frameNavigated`, dacă aceasta este soluția corectă.
+
+Nu presupune că iframe-ul există la momentul atașării CDP.
+
+Testează:
+- frame principal;
+- iframe existent;
+- iframe creat ulterior;
+- navigarea iframe-ului;
+- frame necunoscut – trebuie să rămână gol, fără valori inventate.
+
+### 4. ExtraInfo sosit după responseReceived
+
+Rezolvă situația în care `responseReceived` emite candidatul înainte de sosirea ExtraInfo.
+
+Un candidat nu trebuie să rămână definitiv fără Referer doar pentru că evenimentele CDP au sosit într-o ordine diferită.
+
+Alege o soluție sigură de corelare/completare, fără întârzieri arbitrare mari și fără blocarea event loop-ului.
+
+Verifică și deduplicarea cu Playwright.
+
+### 5. Securitatea logurilor
+
+În `tvtester/sources/canale_tv.py`, verifică mesajul emis prin `Kind.CANDIDATES`.
+
+Nu afișa URL-uri brute care pot conține tokenuri, semnături sau parametri de autentificare.
+
+Folosește `mask_url()` la afișarea și logarea URL-urilor.
+
+Păstrează URL-ul original numai în structura internă a candidatului, unde este necesar pentru validarea ulterioară.
+
+Nu loga Cookie, Set-Cookie sau Authorization.
+
+### 6. Teste obligatorii
+
+Adaugă sau corectează teste pentru:
+- ambele ordini ale evenimentelor ExtraInfo;
+- păstrarea metadatelor după ambele evenimente;
+- payload CDP real fără `initiator` în ExtraInfo;
+- responseReceived cu Content-Type cu litere mari și mici;
+- ExtraInfo sosit după responseReceived;
+- iframe creat după atașarea CDP;
+- actualizarea URL-ului după navigarea iframe-ului;
+- URL necunoscut pentru frame;
+- deduplicare Playwright/CDP;
+- token mascat în mesajul emis către UI;
+- eșecul atașării și detașării CDP.
+
+Nu scrie teste care verifică doar existența unor constante sau a unor clase. Testele trebuie să verifice efectiv comportamentul.
+
+### 7. Constrângeri
+
+- Nu introduce încă FFprobe sau FFmpeg.
+- Nu modifica TvTun.
+- Nu modifica monitorizarea automată, recheck sau exportul M3U.
+- Nu modifica salvarea URL-urilor în catalog.
+- Nu modifica verdictul playerului.
+- Nu elimina colectarea Playwright.
+- Nu modifica arhitectura browserului și nu porni un al doilea Chrome.
+- Modificări strict limitate la problemele identificate.
+
+Rulează testele relevante și apoi suita completă, dacă este posibil.
+
+La final raportează:
+1. Fișierele modificate.
+2. Problemele reparate.
+3. Comenzile de test executate și rezultatele exacte.
+4. Problemele rămase.
+5. Confirmă explicit că URL-urile cu token nu mai sunt afișate nemascat în logurile candidaților.
+
+Nu declara pasul închis dacă testele nu verifică efectiv comportamentul descris.

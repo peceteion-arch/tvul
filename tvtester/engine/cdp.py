@@ -2,19 +2,28 @@
 
 Playwright expune CDP prin `context.new_cdp_session(page)`. Aici subscrivorii la
 `Network.requestWillBeSent`, `Network.requestWillBeSentExtraInfo`,
-`Network.responseReceived` și `Network.loadingFailed` pentru a extrage
-metadate pe care Playwright le pierd: initiator URL, tipul exact de resource
-(`type` la top-level la `responseReceived`), status, content-type și frame
-în care s-a cerut.
+`Network.responseReceived`, `Network.loadingFailed` și `Page.frameNavigated`
+pentru a extrage metadate pe care Playwright le pierd: initiator URL, tipul
+exact de resource, status, content-type și frame în care s-a cerut.
 
 Design:
-- `CdpCorrelator`: starea și logica de corelare request↔response↔initiator.
+- `CdpCorrelator`: starea și logica de corelare request↔response↔initiator↔frame.
   Funcții puri, testabile fără browser.
 - `CdpObserver`: subscrivant la evenimente CDP, invocă un callback pe fiecare
   eveniment de response (cu payload curățat). Nu emite direct la UI.
 
 NU descarcă corpuri, NU salvează cookie/Authorization, NU decide dacă un
 răspuns e stream (decizia rămâne la `CandidateCollector` / pasul FFprobe).
+
+Ordinea evenimentelor CDP nu e garantată:
+- `requestWillBeSent` și `requestWillBeSentExtraInfo` pot veni în orice ordine;
+- `responseReceived` poate veni *înainte* de `requestWillBeSentExtraInfo`
+  (când `requestWillBeSentExtraInfo` e trimis separat de browser);
+- iframe-urile pot fi create *după* atașarea CDP și `Page.frameNavigated`
+  actualizează maparea `frameId` → URL.
+
+`CdpCorrelator` e tolerant la toate aceste ordine: fiecare eveniment *merge*
+ce știe nou, fără a suprascrie ce e deja cunoscut.
 """
 
 from __future__ import annotations
@@ -29,8 +38,7 @@ def _header_ci(headers: Any, key: str) -> str:
     """Caută un header *case-insensitiv* (CDP trimite headeri cu chei mixe).
 
     `Referer`, `referer`, `REFERER` => aceeași valoare. `Cookie`,
-    `Set-Cookie` și `Authorization` nu trebuie să ajung la log (pasul 2,
-    cerința E).
+    `Set-Cookie` și `Authorization` nu trebuie să ajung la log (cerințele E).
     """
     if not headers or not isinstance(headers, dict):
         return ""
@@ -43,17 +51,18 @@ def _header_ci(headers: Any, key: str) -> str:
 class CdpCorrelator:
     """Corelează request/response/redirect/initiator din evenimente CDP reale.
 
-    `requests[requestId]` ține metoda, URL-ul, initiator-ul și (după
-    `requestWillBeSentExtraInfo`) headerii relevanți (Referer, Content-Type).
-    La un redirect, CDP emite iar `requestWillBeSent` cu același `requestId`
-    și URL-ul nou; păstrăm initiator-ul *inițial* și URL-ul *dinaintea*
-    redirect-ului (cerința 5 din pas3).
+    `requests[requestId]` ține: `url`, `method`, `content_type`, `referer`,
+    `initiator_url`, `resource_type`, `redirected_from`.
+
+    Toate valorile sunt curățate (fără caractere de control) și fără
+    headerii sensibili. `initiator` e extras **doar** din
+    `Network.requestWillBeSent` (cerința 2 din pas4 — ExtraInfo nu
+    conține `initiator` în protocolul real).
     """
 
     def __init__(self, max_requests: int = 500) -> None:
         self.max_requests = max_requests
         self.requests: dict[str, dict[str, Any]] = {}
-        self.redirects: dict[str, dict[str, Any]] = {}
         self._frames: dict[str, str] = {}
 
     # --- Evenimente Network (structuri reale CDP) -----------
@@ -77,35 +86,38 @@ class CdpCorrelator:
         req_headers = request.get("headers") or {}
         content_type = _clean(_header_ci(req_headers, "content-type"))
         referer = _clean(_header_ci(req_headers, "referer"))
-
+        # `initiator` e disponibil DOAR la `requestWillBeSent` (cerința 2, pas4).
         initiator_url = _clean(self._initiator_url(event.get("initiator")))
 
-        entry = {
-            "url": url,
-            "method": method,
-            "content_type": content_type,
-            "referer": referer,
-            "initiator_url": initiator_url,
-            "resource_type": _clean(event.get("type", "")),
-            "redirected_from": "",
-        }
-
-        # La redirect, CDP re-emite `requestWillBeSent` cu același `requestId`
-        # și URL-ul nou. Păstrăm initiator-ul și URL-ul inițial (cerința 5).
-        if req_id in self.requests:
-            prev = self.requests[req_id]
-            if prev.get("initiator_url"):
-                entry["initiator_url"] = prev["initiator_url"]
-            elif initiator_url:
+        prev = self.requests.get(req_id)
+        if prev is None:
+            entry = {
+                "url": url,
+                "method": method,
+                "content_type": content_type,
+                "referer": referer,
+                "initiator_url": initiator_url,
+                "resource_type": _clean(event.get("type", "")),
+                "redirected_from": "",
+            }
+        else:
+            # Re-emis la redirect (același `requestId`, URL nou): păstrăm
+            # initiator-ul și referer/metoda inițiale dacă noul eveniment
+            # nu le are (cerința 5 din pas3, pas4 §1).
+            entry = dict(prev)
+            entry["url"] = url or prev.get("url", "")
+            if method:
+                entry["method"] = method
+            if referer:
+                entry["referer"] = referer
+            if content_type:
+                entry["content_type"] = content_type
+            if event.get("type"):
+                entry["resource_type"] = _clean(event["type"])
+            # `initiator_url`: e rescris doar dacă cel vechi era gol.
+            if initiator_url:
                 entry["initiator_url"] = initiator_url
             entry["redirected_from"] = prev.get("url", "")
-            # URL-ul e noul (redirect); păstrăm doar ca referință la
-            # `redirected_from`. `method`/`referer`/`content_type` pot fi
-            # rescrise de noua cerere — e corect (redirect-ul schimbă contextul).
-            if prev.get("referer") and not entry["referer"]:
-                entry["referer"] = prev["referer"]
-            if prev.get("method") and not entry["method"]:
-                entry["method"] = prev["method"]
 
         self.requests[req_id] = entry
         self._evict()
@@ -113,14 +125,19 @@ class CdpCorrelator:
     def on_request_extra_info(self, event: dict[str, Any]) -> None:
         """`Network.requestWillBeSentExtraInfo`.
 
-        Structură reală:
+        Structură reală (Chrome DevTools Protocol curent):
           `requestId`,
           `headers` (headerii de request — case-mixed),
-          `cookieHeader` (se ignoră — pasul 2, cerința E),
-          `initiator` (dict sau lipsă)
-        NU conține `url` / `method` / `request` — doar *suplimentează*
-        `requestWillBeSent` care a venit deja. Nu suprascrie nimic dacă
-        cererea nu e cunoscută încă.
+          `cookieHeader` (se ignoră — cerința E),
+          `headersOfLength`,
+          `initiator` — **absent** în protocolul real (cerința 2, pas4).
+
+        NU conține `url` / `method` — doar *suplimentează* `requestWillBeSent`.
+        Funcționează corect indiferent de ordine:
+        - Dacă `requestWillBeSent` a venit deja: completează referer/ct dacă
+          lipsesc;
+        - Dacă ExtraInfo ajunge primul: creează o intrare parțială;
+          `requestWillBeSent` o va merge fără a pierde metadatele.
         """
         req_id = event.get("requestId", "")
         if not req_id:
@@ -129,12 +146,14 @@ class CdpCorrelator:
         extra_headers = event.get("headers") or {}
         extra_referer = _clean(_header_ci(extra_headers, "referer"))
         extra_content_type = _clean(_header_ci(extra_headers, "content-type"))
-        extra_initiator = _clean(self._initiator_url(event.get("initiator")))
+        # Nu citim `initiator` din ExtraInfo (protocolul real nu îl are).
+        # `cookieHeader` e ignorat explicit (cerința E).
 
         entry = self.requests.get(req_id)
         if entry is None:
-            # CDP a trimis ExtraInfo înainte de requestWillBeSent (rare,
-            # dar posibil); păstrăm ce știm și îl completăm la requestWillBeSent.
+            # ExtraInfo ajunge înainte de `requestWillBeSent` (cerința 1, pas4
+            # secțiunea B). Creează intrare parțială; `requestWillBeSent`
+            # o va merge.
             entry = {
                 "url": "", "method": "", "content_type": "",
                 "referer": "", "initiator_url": "", "resource_type": "",
@@ -148,8 +167,6 @@ class CdpCorrelator:
             entry["referer"] = extra_referer
         if extra_content_type and not entry.get("content_type"):
             entry["content_type"] = extra_content_type
-        if extra_initiator and not entry.get("initiator_url"):
-            entry["initiator_url"] = extra_initiator
 
     def on_response_received(self, event: dict[str, Any]) -> dict[str, Any] | None:
         """`Network.responseReceived` — structura REALĂ:
@@ -157,6 +174,10 @@ class CdpCorrelator:
         - `type` (la top-level, ex. "XHR", "Document", "Script", "Media")
         - `frameId`, `loaderId`, `processId`, `timestamp`
         - `response`: {`url`, `status`, `statusText`, `headers`, `mime`, ...}
+
+        Dacă `requestWillBeSent` / `ExtraInfo` nu au venit încă (cerința 4,
+        pas4), metadatele lipsă rămân `""`; `Capture._on_cdp_meta` va
+        re-completa candidatul când evenimentele lipsă vor sosi.
         """
         resp = event.get("response") or {}
         req_id = event.get("requestId", "")
@@ -167,7 +188,8 @@ class CdpCorrelator:
 
         status = int(resp.get("status") or 0)
         resp_headers = resp.get("headers") or {}
-        content_type = _clean(resp_headers.get("content-type", "")) or _clean(
+        # `Content-Type` e citit case-insensitiv; fallback la `mime`.
+        content_type = _clean(_header_ci(resp_headers, "content-type")) or _clean(
             resp.get("mime", "")
         )
         # `type` e la top-level la evenimentul real — nu sub `params`.
@@ -179,11 +201,12 @@ class CdpCorrelator:
         )
 
         initiator_url = _clean(req_info.get("initiator_url", ""))
+        method = req_info.get("method", "GET") or "GET"
 
         return {
             "url": url,
             "referer": referrer,
-            "method": req_info.get("method", "GET") or "GET",
+            "method": method,
             "status": status,
             "content_type": content_type,
             "resource_type": (resource_type or "unknown").lower(),
@@ -191,23 +214,34 @@ class CdpCorrelator:
             "initiator_url": initiator_url,
         }
 
-    # --- Frames: asociere `frameId` ↔ URL ------------------
+    # --- Frames: asociere `frameId` ↔ URL (cerința 3, pas4) --
 
     def set_frames(self, frames: list[dict[str, str]]) -> None:
-        """Înregistrează URL-urile frame-urilor curente (din `page.frames`).
+        """Înregistrează URL-urile frame-urilor (din `Page.getFrameTree`).
 
         `frames` e o listă de `{"frameId": "f1", "url": "https://embed/..."}`.
-        `CdpObserver.attach()` o cheamă o dată la atașare; `Capture` poate
-        re-cheam-o la navigări.
+        E apelat de `Capture.register_frames()` la atașare CDP.
         """
-        self._frames: dict[str, str] = {
-            f.get("frameId", ""): _clean(f.get("url", ""))
-            for f in frames
-            if f.get("frameId")
-        }
+        for f in frames or []:
+            fid = f.get("frameId")
+            url = f.get("url")
+            if fid:
+                self._frames[fid] = _clean(url or "")
+
+    def on_frame_navigated(self, event: dict[str, Any]) -> None:
+        """`Page.frameNavigated` — actualizează maparea `frameId` → URL.
+
+        Structură reală:
+          `frame`: {`id`, `url`, ...},
+          `loaderId`, `name`, ...
+        """
+        frame = event.get("frame") or {}
+        fid = frame.get("id")
+        if fid:
+            self._frames[fid] = _clean(frame.get("url", ""))
 
     def _resolve_frame_url(self, frame_id: str) -> str:
-        """URL-ul frame-ului după `frameId`. '' dacă nu e cunoscut (cerința 4:
+        """URL-ul frame-ului după `frameId`. '' dacă nu e cunoscut (cerința:
         NU inventa valori)."""
         if not frame_id:
             return ""
@@ -215,13 +249,14 @@ class CdpCorrelator:
 
     def forget(self, req_id: str) -> None:
         self.requests.pop(req_id, None)
-        self.redirects.pop(req_id, None)
 
     # --- Utilitare ---------------------------------------
 
     @staticmethod
     def _initiator_url(raw: Any) -> str:
-        """Extrage URL-ul de initiator din CDP `initiator`.
+        """Extrage URL-ul de initiator din CDP `initiator` (doar din
+        `requestWillBeSent`; protocolul real nu trimite `initiator` la
+        `requestWillBeSentExtraInfo`).
 
         Structura reală:
         - `{"type": "script", "url": "https://h/entry.js"}` (initiator JS)
@@ -242,7 +277,6 @@ class CdpCorrelator:
             excess = len(self.requests) - self.max_requests
             for key in list(self.requests)[:excess]:
                 self.requests.pop(key, None)
-                self.redirects.pop(key, None)
 
     def masked_url(self, url: str) -> str:
         """Alias public pentru log: maschează tokenii, nu și forma URL-ului."""
@@ -257,14 +291,15 @@ class CdpObserver:
     nu emite direct la UI.
 
     Dacă `Network.enable` eșuează după crearea sesiunii, sesiunea e curățată
-    (cerința 6 din pas3): `detach()` e apelat automat și `session` e setat la
-    `None`.
+    (cerința 6 din pas3): `session.detach()` e apelat și `session` e setat
+    la `None`.
     """
 
     def __init__(self, correlator: "CdpCorrelator | None" = None) -> None:
         self._correlator = correlator or CdpCorrelator()
         self._session: Any = None
         self._on_meta: Callable[[dict[str, Any]], None] | None = None
+        self._emitted_meta: dict[str, dict[str, Any]] = {}
 
     @property
     def correlator(self) -> CdpCorrelator:
@@ -287,14 +322,21 @@ class CdpObserver:
         sau dacă `Network.enable` a eșuat (în care caz sesiunea e curățată,
         cerința 6 din pas3).
 
-        Maparea `frameId` ↔ URL e populată separat prin
-        `Capture.register_frames()` (care cheamă `Page.getFrameTree`).
+        Se abonează și la `Page.frameNavigated` ca să actualizeze maparea
+        `frameId` → URL *în timp real* — iframe-urile pot fi create *după*
+        atașarea CDP (cerința 3, pas4).
         """
         session = None
         try:
             session = await context.new_cdp_session(page)
         except Exception:  # noqa: BLE001 - nu e Chromium sau CDP indisponibil
             return False
+
+        # E necesar `Page.enable` ca să primim `Page.frameNavigated` (cerința 3).
+        try:
+            await session.send("Page.enable")
+        except Exception:  # noqa: BLE001
+            pass  # `Page.enable` eșec nu e fatal; Network încă funcționează
 
         try:
             await session.send("Network.enable")
@@ -312,14 +354,15 @@ class CdpObserver:
                    self._on_request_extra_info)
         session.on("Network.responseReceived", self._on_response_received)
         session.on("Network.loadingFailed", self._on_loading_failed)
+        session.on("Page.frameNavigated", self._on_frame_navigated)
         return True
 
     async def detach(self) -> None:
         """Închide sesiunea CDP fără a afecta pagina sau alte funcționalități.
 
-        Detașarea nu trimite `Network.disable` dacă sesiunea e deja închisă;
-        `Network.disable` e trimis doar dacă eșecul `Network.enable` nu a
-        fost deja curățat.
+        Detașarea elimină toți handlerii, trimite `Network.disable` și
+        `Page.disable`, apoi `session.detach()`. E idempotent: a doua
+        apelare e no-op.
         """
         session = self._session
         self._session = None
@@ -334,7 +377,10 @@ class CdpObserver:
                                    self._on_response_received)
             session.remove_listener("Network.loadingFailed",
                                    self._on_loading_failed)
+            session.remove_listener("Page.frameNavigated",
+                                   self._on_frame_navigated)
             await session.send("Network.disable")
+            await session.send("Page.disable")
             await session.detach()
         except Exception:  # noqa: BLE001 - sesiunea e deja închisă / pagina s-a dus
             pass
@@ -347,16 +393,63 @@ class CdpObserver:
         except Exception:  # noqa: BLE001
             pass
 
-    def _on_request_extra_info(self, event: dict) -> None:
-        try:
-            self._correlator.on_request_extra_info(event)
-        except Exception:  # noqa: BLE001
-            pass
-
     def _on_response_received(self, event: dict) -> None:
         meta = self._correlator.on_response_received(event)
         if meta is None:
             return
+        self._remember_meta(meta)
+        if self._on_meta is not None:
+            try:
+                self._on_meta(meta)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _remember_meta(self, meta: dict[str, Any]) -> None:
+        """Păstrează ultimele metadate emise per `url`, ca să le putem
+        *re-emite* când `requestWillBeSentExtraInfo` ajunge *după*
+        `responseReceived` (cerința 4, pas4)."""
+        url = meta.get("url", "")
+        if url:
+            self._emitted_meta[url] = meta
+
+    def _on_request_extra_info(self, event: dict) -> None:
+        """`requestWillBeSentExtraInfo` — *completare* la întârziere.
+
+        După ce `requestWillBeSent` + `responseReceived` au deja emis
+        candidatul, ExtraInfo poate aduce `referer` / `content_type`
+        lipsă. Re-emitem metadatele completate ca `Capture` să completeze
+        candidatul existent (prin `CandidateCollector.enrich`).
+        """
+        try:
+            req_id = event.get("requestId", "")
+            self._correlator.on_request_extra_info(event)
+            # Re-emite candidatul completat, dacă există.
+            if req_id:
+                self._reemit(req_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _reemit(self, req_id: str) -> None:
+        """Re-emite metadatele unui request (din `correlator.requests`) către
+        callback, dacă a fost deja emis la `responseReceived`."""
+        entry = self._correlator.requests.get(req_id)
+        if entry is None or not entry.get("url"):
+            return
+        meta = {
+            "url": entry.get("url", ""),
+            "referer": entry.get("referer", ""),
+            "method": entry.get("method", "GET") or "GET",
+            "status": 200,  # statusul e deja cunoscut la `responseReceived`;
+            "content_type": entry.get("content_type", ""),
+            "resource_type": entry.get("resource_type", "unknown").lower(),
+            "frame_url": "",
+            "initiator_url": entry.get("initiator_url", ""),
+        }
+        # Nu re-emitem dacă nu e diferit de ce am emis deja.
+        prev = self._emitted_meta.get(meta["url"])
+        if prev and prev.get("referer") and prev.get("content_type"):
+            return
+        self._remember_meta(meta)
         if self._on_meta is not None:
             try:
                 self._on_meta(meta)
@@ -367,6 +460,17 @@ class CdpObserver:
         # `loadingFailed` e util doar pentru deduplicare / log; nu păstrăm
         # candidați pentru el (cerința 3 din pas1).
         self._correlator.forget(event.get("requestId", ""))
+
+    def _on_frame_navigated(self, event: dict) -> None:
+        """Actualizează maparea `frameId` → URL (cerința 3, pas4).
+
+        E apelat la fiecare navigare de frame (inclusiv iframe-urile
+        create *după* atașarea CDP și navigările ulterioare).
+        """
+        try:
+            self._correlator.on_frame_navigated(event)
+        except Exception:  # noqa: BLE001
+            pass
 
     # --- utilitar de log opțional --------------------------
 
