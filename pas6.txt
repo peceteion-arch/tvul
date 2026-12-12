@@ -1,80 +1,53 @@
-Continuă dezvoltarea în `E:\tvtester`, repository `peceteion-arch/tvul`.
+Acționează ca un senior Python developer. Lucrezi în `E:\tvtester`, repository `peceteion-arch/tvul`.
 
-Acționează ca un senior Python developer. Inspectează commitul actual `pas5` și repară exclusiv problemele de mai jos.
+Inspectează codul actual din `main`, în special `tvtester/engine/cdp.py` și `tests/test_cdp.py`.
 
-### 1. Redirect – problema principală
+Obiectiv: rezolvă corect corelarea CDP pentru redirecturi. Nu face refactorizări generale.
 
-În `tvtester/engine/cdp.py`, inspectează:
-- `CdpCorrelator.on_request_will_be_sent()`
-- `CdpCorrelator.on_request_extra_info()`
-- `CdpCorrelator.on_response_received()`
-- `CdpObserver._maybe_reemit()`
+1. Analizează protocolul CDP real:
+   - `Network.requestWillBeSent`
+   - `Network.requestWillBeSentExtraInfo`
+   - `Network.responseReceived`
+   - `Network.responseReceivedExtraInfo`
+   - `redirectResponse`
+   - `redirectHasExtraInfo`
 
-În prezent, implementarea folosește un contor `generation`, dar evenimentul `requestWillBeSentExtraInfo` nu conține această generație.
+2. Corectează corelarea:
+   - Nu presupune că `generation` identifică apartenența unui ExtraInfo.
+   - Nu păstra automat Referer-ul sau Content-Type-ul cererii anterioare după redirect.
+   - Nu asocia arbitrar ExtraInfo unui răspuns.
+   - Gestionează explicit ordinea nedeterministă a evenimentelor.
+   - Păstrează statusul, URL-ul, frame-ul și Content-Type-ul răspunsului real.
+   - Dacă asocierea nu poate fi demonstrată, nu inventa metadate.
 
-Nu presupune că poți identifica apartenența unui ExtraInfo vechi doar prin `requestId`.
+3. Refă testele:
+   - redirect fără ExtraInfo;
+   - redirect cu ExtraInfo;
+   - ExtraInfo înainte și după evenimentele relevante;
+   - răspuns final după redirect;
+   - răspunsuri multiple cu același requestId;
+   - verificarea faptului că Referer-ul vechi nu contaminează cererea nouă.
 
-Folosește semantica reală Chrome DevTools Protocol:
-- `redirectResponse`;
-- `redirectHasExtraInfo`;
-- asocierea evenimentelor ExtraInfo cu cererea corespunzătoare;
-- ordinea nedeterministă documentată de CDP.
+Testele trebuie să reproducă secvențe permise de protocolul CDP, nu scenarii inventate.
 
-Construiește o corelare sigură pentru redirecturi, fără a atribui arbitrar Referer-ul unei alte cereri.
+4. Repară deduplicarea:
+   - `_emitted_meta` trebuie utilizat efectiv;
+   - reemiterea trebuie să apară doar când există informații noi;
+   - evenimentele duplicate nu trebuie să genereze callback-uri inutile.
 
-Nu păstra un Referer vechi doar pentru că noua cerere reutilizează același `requestId`.
+5. Verificare:
+   - `pytest tests/test_cdp.py -q`
+   - testele candidates;
+   - `pytest tests --ignore=tests/test_capture_integration.py`
 
-### 2. Repară testul D
+Raportează comenzile executate și rezultatele efective.
 
-În `tests/test_cdp.py`, testul `test_D_redirect_extrinfo_not_contaminating_later_response()` trebuie refăcut.
-
-Testul actual trimite un ExtraInfo după cererea nouă și îl numește ExtraInfo vechi, deși payload-ul nu identifică generația.
-
-Nu păstra o aserțiune care nu corespunde protocolului real.
-
-Scrie teste comportamentale care simulează corect:
-- redirect fără ExtraInfo pentru cererea redirecționată;
-- redirect cu ExtraInfo pentru cererea redirecționată;
-- ExtraInfo sosit înainte de requestWillBeSent;
-- ExtraInfo sosit după requestWillBeSent;
-- răspunsul final după redirect;
-- păstrarea corectă a URL-ului, statusului și Referer-ului.
-
-Folosește `redirectHasExtraInfo` conform protocolului.
-
-### 3. Reemitere și deduplicare
-
-Verifică `_emitted_meta`.
-
-În prezent este actualizat, dar nu este folosit efectiv pentru a evita reemiterile identice.
-
-Asigură-te că:
-- o completare reală a Referer-ului produce actualizarea candidatului;
-- un eveniment duplicat fără informații noi nu produce reemitere inutilă;
-- statusul, URL-ul, frame_url și Content-Type-ul răspunsului real nu se pierd;
-- CandidateCollector continuă să deduplice după URL.
-
-### 4. Teste și verificare
-
-Rulează efectiv:
-- `pytest tests/test_cdp.py -q`
-- testele pentru candidates;
-- apoi `pytest tests --ignore=tests/test_capture_integration.py`.
-
-Raportează rezultatele exacte, nu doar faptul că testele există.
-
-### 5. Constrângeri
-
-- Nu introduce FFprobe sau FFmpeg încă.
-- Nu modifica TvTun.
-- Nu modifica recheck sau monitorizarea.
-- Nu modifica exportul M3U.
-- Nu modifica catalogul.
+Constrângeri:
+- Nu introduce FFprobe/FFmpeg.
+- Nu modifica TvTun, recheck, monitorizarea, M3U sau catalogul.
 - Nu modifica verdictul playerului.
-- Nu schimba arhitectura browserului.
-- Nu porni un al doilea Chrome.
-- Nu face refactorizări generale.
+- Nu porni alt Chrome.
+- Nu elimina colectarea Playwright.
+- Nu modifica alte componente fără justificare tehnică.
 
-La final prezintă fișierele modificate, problemele reparate, comenzile executate și rezultatele efective.
-
-Nu declara pasul închis dacă testele de redirect nu verifică protocolul CDP real.
+Nu declara pasul închis dacă testele nu demonstrează corelarea corectă a redirecturilor conform CDP.
