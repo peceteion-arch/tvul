@@ -63,6 +63,10 @@ class CdpCorrelator:
     def __init__(self, max_requests: int = 500) -> None:
         self.max_requests = max_requests
         self.requests: dict[str, dict[str, Any]] = {}
+        # Răspunsul REAL (status, frame_id, content_type, url) per `requestId`.
+        # `generation` crește la fiecare redirect: un ExtraInfo vechi (cu
+        # generația N-1) nu se asociază unui răspuns ulterior (generația N).
+        self.responses: dict[str, dict[str, Any]] = {}
         self._frames: dict[str, str] = {}
 
     # --- Evenimente Network (structuri reale CDP) -----------
@@ -99,12 +103,16 @@ class CdpCorrelator:
                 "initiator_url": initiator_url,
                 "resource_type": _clean(event.get("type", "")),
                 "redirected_from": "",
+                "generation": 0,
             }
         else:
             # Re-emis la redirect (același `requestId`, URL nou): păstrăm
             # initiator-ul și referer/metoda inițiale dacă noul eveniment
-            # nu le are (cerința 5 din pas3, pas4 §1).
+            # nu le are (cerința 5 din pas3, pas4 §1). `generation` crește —
+            # un ExtraInfo de la generația veche nu se mai asociază
+            # răspunsului de la generația nouă (pas5 §2, redirect-uri).
             entry = dict(prev)
+            entry["generation"] = prev.get("generation", 0) + 1
             entry["url"] = url or prev.get("url", "")
             if method:
                 entry["method"] = method
@@ -120,6 +128,10 @@ class CdpCorrelator:
             entry["redirected_from"] = prev.get("url", "")
 
         self.requests[req_id] = entry
+        # Un nou request (sau redirect) invalidă răspunsul anterior stocat
+        # pentru același `requestId` — altfel un răspuns vechi s-ar asocia
+        # cererii noi (pas5 §2, cerința E).
+        self.responses.pop(req_id, None)
         self._evict()
 
     def on_request_extra_info(self, event: dict[str, Any]) -> None:
@@ -203,6 +215,19 @@ class CdpCorrelator:
         initiator_url = _clean(req_info.get("initiator_url", ""))
         method = req_info.get("method", "GET") or "GET"
 
+        # Păstrăm răspunsul REAL (status, frame, content_type, url) per
+        # `requestId`, cu generația curentă. E sursa pentru re-emitere
+        # (pas5 §2): ExtraInfo nu-l reconstruiește din valori inventate.
+        generation = req_info.get("generation", 0)
+        self.responses[req_id] = {
+            "generation": generation,
+            "url": url,
+            "status": status,
+            "content_type": content_type,
+            "frame_id": event.get("frameId", ""),
+            "frame_url": self._resolve_frame_url(event.get("frameId", "")),
+        }
+
         return {
             "url": url,
             "referer": referrer,
@@ -249,6 +274,7 @@ class CdpCorrelator:
 
     def forget(self, req_id: str) -> None:
         self.requests.pop(req_id, None)
+        self.responses.pop(req_id, None)
 
     # --- Utilitare ---------------------------------------
 
@@ -368,19 +394,26 @@ class CdpObserver:
         self._session = None
         if session is None:
             return
+        # Eliminăm handlerii mereu (chiar dacă sesiunea e moartă, `remove_listener`
+        # e toleranț). `Network.disable` / `Page.disable` nu-s critice: chiar dacă
+        # eșuează, `session.detach()` SE ÎNCERCĂ (cerința 5, pas5).
+        for name, cb in (
+            ("Network.requestWillBeSent", self._on_request_will_be_sent),
+            ("Network.requestWillBeSentExtraInfo", self._on_request_extra_info),
+            ("Network.responseReceived", self._on_response_received),
+            ("Network.loadingFailed", self._on_loading_failed),
+            ("Page.frameNavigated", self._on_frame_navigated),
+        ):
+            try:
+                session.remove_listener(name, cb)
+            except Exception:  # noqa: BLE001
+                pass
+        for method in ("Network.disable", "Page.disable"):
+            try:
+                await session.send(method)
+            except Exception:  # noqa: BLE001 - disable eșuat: continuăm spre detach
+                pass
         try:
-            session.remove_listener("Network.requestWillBeSent",
-                                    self._on_request_will_be_sent)
-            session.remove_listener("Network.requestWillBeSentExtraInfo",
-                                   self._on_request_extra_info)
-            session.remove_listener("Network.responseReceived",
-                                   self._on_response_received)
-            session.remove_listener("Network.loadingFailed",
-                                   self._on_loading_failed)
-            session.remove_listener("Page.frameNavigated",
-                                   self._on_frame_navigated)
-            await session.send("Network.disable")
-            await session.send("Page.disable")
             await session.detach()
         except Exception:  # noqa: BLE001 - sesiunea e deja închisă / pagina s-a dus
             pass
@@ -397,64 +430,80 @@ class CdpObserver:
         meta = self._correlator.on_response_received(event)
         if meta is None:
             return
-        self._remember_meta(meta)
+        req_id = event.get("requestId", "")
+        self._remember_meta(meta, req_id)
+        # Emitem doar dacă e un răspuns HTTP-succes (cerința B, pas5: un 403
+        # NU produce candidat). `Capture._on_cdp_meta` aplică totuși
+        # `is_candidate_response` (care respinge 4xx), deci e dublă protecție.
+        if int(meta.get("status") or 0) >= 400:
+            return
         if self._on_meta is not None:
             try:
                 self._on_meta(meta)
             except Exception:  # noqa: BLE001
                 pass
 
-    def _remember_meta(self, meta: dict[str, Any]) -> None:
-        """Păstrează ultimele metadate emise per `url`, ca să le putem
-        *re-emite* când `requestWillBeSentExtraInfo` ajunge *după*
-        `responseReceived` (cerința 4, pas4)."""
-        url = meta.get("url", "")
-        if url:
-            self._emitted_meta[url] = meta
-
     def _on_request_extra_info(self, event: dict) -> None:
-        """`requestWillBeSentExtraInfo` — *completare* la întârziere.
+        """`requestWillBeSentExtraInfo` — *completare* metadatele cererii.
 
-        După ce `requestWillBeSent` + `responseReceived` au deja emis
-        candidatul, ExtraInfo poate aduce `referer` / `content_type`
-        lipsă. Re-emitem metadatele completate ca `Capture` să completeze
-        candidatul existent (prin `CandidateCollector.enrich`).
+        Nu emite candidat pe cont propriu (cerința 1, pas5): emisia se face
+        doar la `responseReceived`. Dacă ExtraInfo ajunge *după* un răspuns
+        deja emis, re-emitem candidatul completat ca `Capture` să-l completeze
+        (prin `CandidateCollector.enrich`).
         """
         try:
             req_id = event.get("requestId", "")
             self._correlator.on_request_extra_info(event)
-            # Re-emite candidatul completat, dacă există.
             if req_id:
-                self._reemit(req_id)
+                self._maybe_reemit(req_id)
         except Exception:  # noqa: BLE001
             pass
 
-    def _reemit(self, req_id: str) -> None:
-        """Re-emite metadatele unui request (din `correlator.requests`) către
-        callback, dacă a fost deja emis la `responseReceived`."""
+    def _maybe_reemit(self, req_id: str) -> None:
+        """Re-emite candidatul asociat `requestId`, DAR DOAR dacă există deja
+        un răspuns real (cerințele 1 și 2, pas5).
+
+        - ExtraInfo înainte de `responseReceived` → **nu** emite nimic
+          prematur (`responses` gol).
+        - ExtraInfo după `responseReceived` → re-emite, folosind metadatele
+          răspunsului REAL (status, `frame_url`, content_type) și cererea
+          completată, cu generația curentă.
+        - Redirect (generație mai mare): un ExtraInfo vechi nu se mai
+          asociază răspunsului nou (`generation` nu coincide).
+        """
         entry = self._correlator.requests.get(req_id)
-        if entry is None or not entry.get("url"):
+        resp = self._correlator.responses.get(req_id)
+        if entry is None or resp is None:
+            return  # încă nu există răspuns real → nu emitem
+        # Generația răspunsului trebuie să fie egală cu cea a cererii
+        # curente; altfel e un ExtraInfo vechi (redirect) → ignorăm.
+        if resp.get("generation") != entry.get("generation"):
             return
+
         meta = {
-            "url": entry.get("url", ""),
+            "url": resp.get("url", entry.get("url", "")),
             "referer": entry.get("referer", ""),
             "method": entry.get("method", "GET") or "GET",
-            "status": 200,  # statusul e deja cunoscut la `responseReceived`;
-            "content_type": entry.get("content_type", ""),
+            "status": resp.get("status", 0),  # statusul REAL, nu 200 inventat
+            "content_type": entry.get("content_type", "") or resp.get("content_type", ""),
             "resource_type": entry.get("resource_type", "unknown").lower(),
-            "frame_url": "",
+            "frame_url": resp.get("frame_url", ""),  # frame_url real, nu ""
             "initiator_url": entry.get("initiator_url", ""),
         }
-        # Nu re-emitem dacă nu e diferit de ce am emis deja.
-        prev = self._emitted_meta.get(meta["url"])
-        if prev and prev.get("referer") and prev.get("content_type"):
+        if not meta["url"]:
             return
-        self._remember_meta(meta)
+        self._remember_meta(meta, req_id)
         if self._on_meta is not None:
             try:
                 self._on_meta(meta)
             except Exception:  # noqa: BLE001
                 pass
+
+    def _remember_meta(self, meta: dict[str, Any], req_id: str = "") -> None:
+        """Păstrează metadatele emise per `requestId`, ca să nu re-emitem
+        degeaba și ca să corelăm dedup-ul cu `CandidateCollector`."""
+        if req_id:
+            self._emitted_meta[req_id] = meta
 
     def _on_loading_failed(self, event: dict) -> None:
         # `loadingFailed` e util doar pentru deduplicare / log; nu păstrăm

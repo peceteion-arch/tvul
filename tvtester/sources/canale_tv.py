@@ -215,7 +215,9 @@ class CanaleTvMixin:
             out.append({
                 "url": mask_url(c.url),
                 "url_full": c.url,
-                "referer": c.referer,
+                # Referer e de asemenea un URL: parametii sensibili din query
+                # (token/sig/...) se maschează; origin+path rămân (cerința 4, pas5).
+                "referer": mask_url(c.referer),
                 "method": c.method,
                 "status": c.status,
                 "content_type": c.content_type,

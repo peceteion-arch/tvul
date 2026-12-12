@@ -266,6 +266,265 @@ def test_extra_info_reemission_dedupes_with_playwright():
 
 
 # ============================================================================
+# 5b) Pas5 — emisia SE FACE DOAR după un răspuns real (cerințele A–E)
+# ============================================================================
+
+def _drive(obs, req_will_be_sent, extra_info, response):
+    """Rulează secvența de handleri și colectează metadatele emise."""
+    emitted: list[dict] = []
+    obs.set_on_meta(emitted.append)
+    obs._on_request_will_be_sent(req_will_be_sent)
+    obs._on_request_extra_info(extra_info)
+    obs._on_response_received(response)
+    return emitted
+
+
+def test_A_no_candidate_before_response_received():
+    """(A) `requestWillBeSent → requestWillBeSentExtraInfo` FĂRĂ
+    `responseReceived`: nu se emite niciun candidat prematur.
+    Apoi `responseReceived` → un singur candidat, cu statusul REAL."""
+    obs = CdpObserver(CdpCorrelator())
+    emitted: list[dict] = []
+    obs.set_on_meta(emitted.append)
+
+    obs._on_request_will_be_sent({
+        "requestId": "r",
+        "request": {"url": "https://h/s.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR", "initiator": None,
+    })
+    obs._on_request_extra_info({
+        "requestId": "r", "headers": {"Referer": "https://canale-tv.net/"},
+    })
+    # Înainte de responseReceived: NIMIC emis
+    assert emitted == []
+
+    obs._on_response_received({
+        "requestId": "r", "type": "XHR", "frameId": "MAIN",
+        "response": {"url": "https://h/s.m3u8", "status": 200,
+                    "headers": {"content-type": "application/vnd.apple.mpegurl"}},
+    })
+    # Un singur candidat, cu statusul real
+    assert len(emitted) == 1
+    assert emitted[0]["status"] == 200
+    assert emitted[0]["referer"] == "https://canale-tv.net/"
+
+
+def test_B_403_does_not_create_fals_candidate():
+    """(B) Răspuns 403: `requestWillBeSent → ExtraInfo → responseReceived(403)`.
+    Nu se creează niciun candidat cu status 200 (nici altul)."""
+    obs = CdpObserver(CdpCorrelator())
+    emitted: list[dict] = []
+    obs.set_on_meta(emitted.append)
+
+    obs._on_request_will_be_sent({
+        "requestId": "r",
+        "request": {"url": "https://h/s.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR", "initiator": None,
+    })
+    obs._on_request_extra_info({
+        "requestId": "r", "headers": {"Referer": "https://canale-tv.net/"},
+    })
+    obs._on_response_received({
+        "requestId": "r", "type": "XHR", "frameId": "MAIN",
+        "response": {"url": "https://h/s.m3u8", "status": 403,
+                    "headers": {"content-type": "text/html"}},
+    })
+    # Niciun candidat pentru un 403
+    assert emitted == []
+
+
+def test_C_extra_info_after_response_completes_without_loss():
+    """(C) `requestWillBeSent → responseReceived → ExtraInfo`:
+    - candidatul inițial e emis o singură dată;
+    - referer-ul e completat ulterior;
+    - status/URL/frame_url/Content-Type real nu se pierd."""
+    obs = CdpObserver(CdpCorrelator())
+    emitted: list[dict] = []
+    obs.set_on_meta(emitted.append)
+
+    obs._on_request_will_be_sent({
+        "requestId": "r",
+        "request": {"url": "https://h/s.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR", "initiator": None,
+    })
+    obs._on_response_received({
+        "requestId": "r", "type": "XHR", "frameId": "EMBED",
+        "response": {"url": "https://h/s.m3u8", "status": 200,
+                    "headers": {"content-type": "application/vnd.apple.mpegurl"}},
+    })
+    first = dict(emitted[0])
+    assert first["status"] == 200
+
+    obs._on_request_extra_info({
+        "requestId": "r", "headers": {"Referer": "https://canale-tv.net/"},
+    })
+    # Re-emitere completată:
+    assert len(emitted) == 2
+    reem = emitted[1]
+    assert reem["referer"] == "https://canale-tv.net/"
+    # Status, URL, frame_url, content_type REAL (nu 200 inventat, nu "" gol)
+    assert reem["status"] == 200
+    assert reem["url"] == "https://h/s.m3u8"
+    assert reem["content_type"] == "application/vnd.apple.mpegurl"
+    # `frame_url` e din frameId-ul real (aici EMBED, necunoscut → "")
+    assert reem["frame_url"] == ""
+
+
+def test_D_redirect_extrinfo_not_contaminating_later_response():
+    """(D) Redirect: ExtraInfo asociat cererii anterioare (generația 0) nu
+    contaminează răspunsul de la generația 1."""
+    obs = CdpObserver(CdpCorrelator())
+    emitted: list[dict] = []
+    obs.set_on_meta(emitted.append)
+
+    # Cererea inițială (generația 0) + răspunsul ei
+    obs._on_request_will_be_sent({
+        "requestId": "r",
+        "request": {"url": "https://h/old.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR",
+        "initiator": {"type": "script", "url": "https://h/orig.js"},
+    })
+    obs._on_response_received({
+        "requestId": "r", "type": "XHR", "frameId": "MAIN",
+        "response": {"url": "https://h/old.m3u8", "status": 302, "headers": {}},
+    })
+    n_after_first = len(emitted)
+
+    # Redirect: același requestId, generația 1
+    obs._on_request_will_be_sent({
+        "requestId": "r",
+        "request": {"url": "https://cdn/new.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR", "initiator": None,
+    })
+    # Un ExtraInfo vechi (ar fi fost al generației 0) nu trebuie să emită
+    # nimic pentru generația 1.
+    obs._on_request_extra_info({
+        "requestId": "r", "headers": {"Referer": "https://old/old-referer/"},
+    })
+    # ExtraInfo vechi nu a emis nimic prematur (generația nu coincide încă
+    # cu un răspuns de generația 1)
+    assert len(emitted) == n_after_first
+
+    # Acum răspunsul real de la generația 1:
+    obs._on_response_received({
+        "requestId": "r", "type": "XHR", "frameId": "MAIN",
+        "response": {"url": "https://cdn/new.m3u8", "status": 200,
+                    "headers": {"content-type": "application/vnd.apple.mpegurl"}},
+    })
+    assert len(emitted) == n_after_first + 1
+    last = emitted[-1]
+    # URL-ul e cel nou (generația 1), nu vechiul
+    assert last["url"] == "https://cdn/new.m3u8"
+    # Referer-ul vechi (din ExtraInfo generația 0) NU e asociat răspunsului
+    # nou doar pentru că URL-ul e la fel — e păstrat doar dacă cererea generației
+    # 1 l-a avut. Aici cererea 1 nu avea referer → rămâne gol.
+    assert last["referer"] == ""
+
+
+def test_E_two_request_ids_same_url_do_not_mix():
+    """(E) Două requestId-uri diferite pentru același URL: statusurile și
+    metadatele nu se amestecă. Dedup-ul după URL rămâne compatibil cu
+    `CandidateCollector`."""
+    obs = CdpObserver(CdpCorrelator())
+    col = CandidateCollector()
+
+    def cb(meta):
+        candidate = StreamCandidate(
+            url=meta["url"], referer=meta.get("referer", ""),
+            method=meta.get("method", "GET"), status=meta.get("status", 0),
+            content_type=meta.get("content_type", ""),
+            resource_type=meta.get("resource_type", "unknown"),
+            frame_url=meta.get("frame_url", ""),
+            initiator_url=meta.get("initiator_url", ""),
+        )
+        col.enrich(candidate)
+
+    obs.set_on_meta(cb)
+
+    # Cererea 1: URL X, status 200
+    obs._on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "https://h/s.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR", "initiator": None,
+    })
+    obs._on_response_received({
+        "requestId": "r1", "type": "XHR", "frameId": "F",
+        "response": {"url": "https://h/s.m3u8", "status": 200,
+                    "headers": {"content-type": "application/vnd.apple.mpegurl"}},
+    })
+    # Cererea 2: același URL, dar alt requestId, status 404
+    obs._on_request_will_be_sent({
+        "requestId": "r2",
+        "request": {"url": "https://h/s.m3u8", "method": "GET", "headers": {}},
+        "type": "XHR", "initiator": None,
+    })
+    obs._on_response_received({
+        "requestId": "r2", "type": "XHR", "frameId": "F",
+        "response": {"url": "https://h/s.m3u8", "status": 404,
+                    "headers": {"content-type": "application/vnd.apple.mpegurl"}},
+    })
+    # Un singur candidat (dedup pe URL), cu statusul 200 (primul real),
+    # NU contaminat de 404.
+    assert len(col) == 1
+    assert col.candidates[0].status == 200
+
+
+# ============================================================================
+# 5c) Pas5 — detașarea CDP: `session.detach()` se încearcă chiar dacă
+#     `Network.disable` / `Page.disable` eșuează (cerința 5)
+# ============================================================================
+
+class _FlakySession(_FakeSession):
+    """Sesiune care eșuează la `Network.disable` (dar nu la `detach`)."""
+
+    def __init__(self):
+        super().__init__()
+        self.disable_failed = False
+        self.detach_calls = 0
+
+    async def send(self, method):
+        if method == "Network.disable":
+            raise RuntimeError("Network.disable failed")
+        if method == "Page.disable":
+            raise RuntimeError("Page.disable failed")
+
+    async def detach(self):
+        self.detach_calls += 1
+        self.detached = True
+
+
+def test_detach_still_calls_session_detach_when_disable_fails():
+    """Chiar dacă `Network.disable` / `Page.disable` eșuează,
+    `session.detach()` SE ÎNCERCĂ (cerința 5, pas5)."""
+    async def run():
+        fake = _FlakySession()
+        ctx = _FakeContext(fake)
+        obs = CdpObserver(CdpCorrelator())
+        assert await obs.attach(ctx, page=None) is True
+
+        await obs.detach()
+        # `detach()` a fost apelat, deși `disable` a eșuat
+        assert fake.detach_calls == 1
+        assert obs.session is None
+
+    asyncio.new_event_loop().run_until_complete(run())
+
+
+def test_detach_idempotent_even_with_failures():
+    async def run():
+        fake = _FlakySession()
+        ctx = _FakeContext(fake)
+        obs = CdpObserver(CdpCorrelator())
+        await obs.attach(ctx, page=None)
+        await obs.detach()
+        await obs.detach()  # a doua oară: no-op
+        assert fake.detach_calls == 1     # nu e re-apelat
+        assert obs.session is None
+
+    asyncio.new_event_loop().run_until_complete(run())
+
+
+# ============================================================================
 # 6) Iframe creat *după* atașarea CDP (cerința 3, pas4)
 # ============================================================================
 
