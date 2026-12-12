@@ -114,6 +114,13 @@ LOG_WASM_AND_MEDIA_FETCH = True
 # Ambele sunt doar OBSERVAȚIE: nu aleg streamul, nu suprascriu catalogul, nu descarc corpuri.
 LOG_CANDIDATE_MEDIA = True
 LOG_CANDIDATE_HTML = True
+
+# Pas 2: observare CDP pe pagina Chrome existentă (fără al doilea browser).
+# - USE_CDP_OBSERVER: deschide o sesiune CDP (Network.enable) pentru a extrage
+#   initiator URL și metadate pe care Playwright le pierde. Dacă CDP nu e
+#   disponibil (Firefox, context non-Chromium, browser vechi), `False` la
+#   nivel de flag iese elegant, Playwright singur acoperă.
+USE_CDP_OBSERVER = True
 XHR_FETCH_SKIP_RE = re.compile(
     r"google|gstatic|doubleclick|googletagmanager|analytics|adsystem|prebid|rubicon|pubmatic|criteo|openx|tiktokcdn",
     re.IGNORECASE,

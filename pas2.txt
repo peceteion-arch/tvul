@@ -1,0 +1,47 @@
+Acționează ca un senior Python developer. Lucrezi în `E:\tvtester`, repository `peceteion-arch/tvul`.
+
+Am verificat commitul GitHub `e1acba3` (`pas1`). Există deja:
+- `tvtester/engine/candidates.py`
+- `StreamCandidate` în `models.py`
+- `Capture.candidates`
+- clasificarea și păstrarea candidaților HTML/XHR și media
+- `tests/test_candidates.py`
+
+NU reimplementa aceste funcționalități.
+
+Auditul a identificat trei lacune:
+
+1. CDP nu este încă implementat. Codul folosește doar evenimentele Playwright `page.on("response")`. `initiator_url` nu este populat.
+2. `CanaleTvMixin._open_channel()` nu folosește un colector `Capture` pentru deschiderea manuală.
+3. `MonitorDriver._capture_finished()` ignoră `result["candidates"]` și prelucrează numai `result["url"]`.
+
+SARCINA ACESTUI PAS:
+
+A. Inspectează arhitectura și implementează observarea CDP pe pagina Google Chrome existentă, fără pornirea unui browser separat. Capturează metadatele Network relevante și corelează request/response/redirect/initiator. Verifică și acoperirea iframe-urilor.
+
+B. Integrează colectarea candidaților în fluxul manual `_open_channel()`, astfel încât deschiderea manuală DIGI SPORT 1 să poată produce o listă de candidați cu URL și Referer.
+
+C. Păstrează compatibilitatea cu mecanismul existent Playwright și cu manifestele HLS/DASH. Evită colectarea duplicată a aceluiași URL.
+
+D. Nu schimba încă `MonitorDriver._capture_finished()` pentru a salva candidați și nu introduce încă FFprobe/FFmpeg. În această etapă doar asigură-te că datele pot fi colectate și raportate.
+
+E. Securitate:
+- Nu salva și nu afișa Cookie, Authorization sau alte secrete.
+- Maschează tokenurile în loguri.
+- Nu descărca arbitrar corpuri HTML sau binare.
+- Nu considera HTTP 200 drept dovadă de stream valid.
+
+F. Teste:
+- adaugă teste unitare pentru corelarea request/response și redirect;
+- testează deduplicarea între CDP și Playwright;
+- testează colectarea în iframe;
+- testează că deschiderea manuală nu afectează verdictul existent al playerului;
+- păstrează testele existente.
+
+Constrângeri:
+- modificări strict limitate la capturare și diagnostic;
+- fără refactorizări generale;
+- fără modificări ale monitorizării automate, TvTun, recheck sau catalogului;
+- nu implementa încă validatorul media.
+
+Rulează testele relevante și prezintă fișierele modificate, rezultatele exacte și limitările rămase.

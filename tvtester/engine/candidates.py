@@ -118,6 +118,7 @@ class CandidateCollector:
 
     _items: list[StreamCandidate] = field(default_factory=list)
     _seen: set[str] = field(default_factory=set)
+    _by_url: dict[str, int] = field(default_factory=dict)
 
     @property
     def candidates(self) -> list[StreamCandidate]:
@@ -143,7 +144,37 @@ class CandidateCollector:
         if key in self._seen:
             return
         self._seen.add(key)
+        self._by_url[key] = len(self._items)
         self._items.append(candidate)
+
+    def enrich(self, candidate: StreamCandidate) -> None:
+        """Completează un candidat deja păstrat (dedupare CDP↔Playwright).
+
+        Dacă `candidate.url` există deja, completează câmpurile goale
+        (`initiator_url`, `frame_url`, `referer`, `method`) cu valorile din
+        `candidate`, fără a înlocui valorile deja cunoscute. Dacă URL-ul nu
+        există încă, e pur și simplu adăugat (ca în `add`).
+        """
+        if candidate is None or not candidate.url:
+            return
+        if candidate.status and candidate.status >= 400:
+            return
+        idx = self._by_url.get(candidate.url)
+        if idx is None:
+            self.add(candidate)
+            return
+        current = self._items[idx]
+        merged = StreamCandidate(
+            url=current.url,
+            referer=current.referer or candidate.referer,
+            method=current.method or candidate.method,
+            status=candidate.status or current.status,
+            content_type=current.content_type or candidate.content_type,
+            resource_type=current.resource_type or candidate.resource_type,
+            frame_url=current.frame_url or candidate.frame_url,
+            initiator_url=current.initiator_url or candidate.initiator_url,
+        )
+        self._items[idx] = merged
 
     def from_response(self, response, *, content_type: str, path: str,
                       resource_type: str, referer: str, method: str,

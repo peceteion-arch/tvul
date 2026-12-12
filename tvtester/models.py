@@ -21,6 +21,7 @@ class Kind:
     NETWORK = "NETWORK"
     FRAME = "FRAME"
     STREAM = "STREAM"
+    CANDIDATES = "CANDIDATES"  # Pas 2: URL-uri alternative descoperite (fără a alege)
     READY = "READY"
     STOPPED = "STOPPED"
     CHANNELS = "CHANNELS"

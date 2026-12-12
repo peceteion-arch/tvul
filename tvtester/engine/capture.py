@@ -14,6 +14,7 @@ from playwright.async_api import Page
 from ..config import DECOY_MARKERS, MANIFEST_RE, SEGMENT_RE
 from ..models import StreamCandidate
 from .candidates import CandidateCollector, is_candidate_response, mask_url
+from .cdp import CdpCorrelator, CdpObserver
 
 # După primul manifest mai așteptăm puțin: câștigă ultimul manifest valid
 # (la fel ca în tabul Embed, unde contează ultimul eveniment STREAM).
@@ -53,11 +54,62 @@ class Capture:
         self._seen: set[str] = set()
         # Candidați alternativi de stream (HLS/DASH + XHR/FETCH HTML); NU suprascriu catalogul.
         self._candidates = CandidateCollector()
+        # Corelarea CDP (initiator, redirect) — e partajată cu CdpObserver.
+        self._correlator = CdpCorrelator()
+        self._cdp: CdpObserver | None = None
 
     @property
     def candidates(self) -> list[StreamCandidate]:
         """URL-uri alternative păstrate pentru captură (HLS/DASH + XHR/FETCH HTML)."""
         return self._candidates.candidates
+
+    # --- Observare CDP (metadate suplimentare: initiator, redirect-uri) ---
+
+    async def attach_cdp(self, context, page: Page) -> bool:
+        """Deschide o sesiune CDP pe pagina existentă (nu pornim al doilea browser).
+
+        Evenimentele `Network.responseReceived` completează candidații păstrați
+        deja de Playwright (prin `on_response`) cu `initiator_url` și alte
+        metadate, deduplicat după URL. Dacă CDP nu e disponibil, returnează
+        `False` și restul fluxului funcționează.
+        """
+        observer = CdpObserver(self._correlator)
+        self._cdp = observer
+        observer.set_on_meta(self._on_cdp_meta)
+        return await observer.attach(context, page)
+
+    async def detach_cdp(self) -> None:
+        if self._cdp is not None:
+            await self._cdp.detach()
+            self._cdp = None
+
+    def _on_cdp_meta(self, meta: dict) -> None:
+        """Callback de la CDP: completează candidații (dedup + enrich)."""
+        url = meta.get("url", "")
+        if not url:
+            return
+        path = url.split("?", 1)[0]
+        content_type = meta.get("content_type", "").lower()
+        status = int(meta.get("status") or 0)
+        if status >= 400:
+            return
+
+        candidate = StreamCandidate(
+            url=url,
+            referer=meta.get("referer", ""),
+            method=meta.get("method", "GET"),
+            status=status,
+            content_type=content_type,
+            resource_type=meta.get("resource_type", "unknown"),
+            frame_url=meta.get("frame_url", ""),
+            initiator_url=meta.get("initiator_url", ""),
+        )
+        # `enrich` dedupează după URL: dacă Playwright l-a păstrat deja, CDP
+        # completează doar câmpurile lipsă (initiator_url, referer, ...).
+        if is_candidate_response(
+            meta.get("resource_type", ""), content_type, path, status
+        ):
+            self._candidates.enrich(candidate)
 
     def on_response(self, response) -> None:
         # Handler de eveniment Playwright: nu are voie să arunce.

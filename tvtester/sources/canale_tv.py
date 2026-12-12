@@ -20,6 +20,7 @@ from ..config import (
     IFRAME_ID,
     PAGE_TIMEOUT_MS,
     PLAYER_WAIT_MS,
+    USE_CDP_OBSERVER,
 )
 from ..engine.capture import (
     HUMAN_DELAY_S,
@@ -29,6 +30,7 @@ from ..engine.capture import (
     close_page,
     pick_real_manifest,
 )
+from ..engine.cdp import CdpObserver
 from ..js import JS_OPEN_IFRAME, JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
 from ..models import Channel, Kind
 from ..util import first_line, is_http_url
@@ -107,27 +109,81 @@ class CanaleTvMixin:
         if current_host != main_host and not await self._open_page(self._main_url):
             return
 
+        # Un colector de capturi dedicat acestui canal: păstrează manifestele
+        # (compatibilitate STREAM) și candidații alternativi (HLS/DASH + XHR/FETCH
+        # HTML). Dacă CDP e disponibil, completează initiator URL și alte metadate.
+        # Tabul principal e partajat între deschideri, deci handlerul de response
+        # și sesiunea CDP se dezasocierează mereu la final (fără a afecta verdictul
+        # playerului deja emis).
+        capture = Capture()
+        page.on("response", capture.on_response)
+        cdp_attached = False
         try:
-            await page.evaluate(JS_OPEN_IFRAME, [IFRAME_ID, channel_url])
-        except PlaywrightError as exc:
-            self._emit(Kind.ERROR, f"Nu am putut crea iframe-ul: {first_line(exc)}")
-            return
+            if USE_CDP_OBSERVER and self._context is not None:
+                try:
+                    cdp_attached = await capture.attach_cdp(self._context, page)
+                except Exception:  # noqa: BLE001
+                    cdp_attached = False
 
-        self._emit(Kind.STATUS, "Iframe creat. Aștept playerul...")
-        await page.wait_for_timeout(PLAYER_WAIT_MS)
+            try:
+                await page.evaluate(JS_OPEN_IFRAME, [IFRAME_ID, channel_url])
+            except PlaywrightError as exc:
+                self._emit(Kind.ERROR, f"Nu am putut crea iframe-ul: {first_line(exc)}")
+                return
 
-        if not await self._page_intact(page):
-            if _retry and await self._learn_culprits():
-                self._emit(Kind.STATUS, "Script blocat; reîncerc canalul...")
-                await self._open_channel(channel_url, _retry=False)
+            self._emit(Kind.STATUS, "Iframe creat. Aștept playerul...")
+            await page.wait_for_timeout(PLAYER_WAIT_MS)
+
+            if not await self._page_intact(page):
+                if _retry and await self._learn_culprits():
+                    self._emit(Kind.STATUS, "Script blocat; reîncerc canalul...")
+                    await self._open_channel(channel_url, _retry=False)
+                else:
+                    self._emit(Kind.VERDICT, "Pagina a fost golită de site", data=False)
+                return
+
+            if AUTO_PLAY_ON_OPEN:
+                await self._play()
             else:
-                self._emit(Kind.VERDICT, "Pagina a fost golită de site", data=False)
-            return
+                await self._inspect_player()
 
-        if AUTO_PLAY_ON_OPEN:
-            await self._play()
-        else:
-            await self._inspect_player()
+            # Raportează candidații descoperiți (fără a suprascrie catalogul).
+            # Verdictul playerului nu e afectat — e doar o informare adițională.
+            cands = [
+                {
+                    "url": c.url,
+                    "referer": c.referer,
+                    "method": c.method,
+                    "status": c.status,
+                    "content_type": c.content_type,
+                    "resource_type": c.resource_type,
+                    "frame_url": c.frame_url,
+                    "initiator_url": c.initiator_url,
+                }
+                for c in capture.candidates
+            ]
+            if cands:
+                self._emit(
+                    Kind.CANDIDATES,
+                    f"{len(cands)} candidate stream descoperite: "
+                    + "; ".join(f"{c['resource_type']} [{c['status']}] {c['url']}"
+                               for c in cands[:5]),
+                    data={"activity": "embed", "candidates": cands},
+                )
+        finally:
+            # Curățăm CDP și handlerul Playwright de pe tab (se redeschide la
+            # următoarea deschidere). Dacă `page` a fost închis între `evaluate`
+            # și `finally` (de alt thread / anti-DevTools), `remove_listener` /
+            # `detach_cdp` ar ridica PlaywrightError — îl înghitim.
+            if cdp_attached:
+                try:
+                    await capture.detach_cdp()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                page.remove_listener("response", capture.on_response)
+            except PlaywrightError:
+                pass
 
     def open_channel(self, url: str):
         return self.submit(self._open_channel(url))
@@ -179,6 +235,11 @@ class CanaleTvMixin:
         try:
             page = await self._context.new_page()  # fără opener => nu e închis ca popup
             page.on("response", capture.on_response)
+            if USE_CDP_OBSERVER:
+                try:
+                    await capture.attach_cdp(self._context, page)
+                except Exception:  # noqa: BLE001 - CDP indisponibil: Playwright singur
+                    pass
             await asyncio.wait_for(self._capture_flow(page, capture, channel_url), timeout=timeout_s)
         except asyncio.TimeoutError:
             result["reason"] = f"timp depășit ({timeout_s:g} s)"
@@ -188,6 +249,7 @@ class CanaleTvMixin:
         except PlaywrightError as exc:
             result["reason"] = first_line(exc)
         finally:
+            await capture.detach_cdp()
             await close_page(page)
 
         url, referer, why = await pick_real_manifest(self._context, capture)
