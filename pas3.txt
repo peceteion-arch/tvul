@@ -1,0 +1,52 @@
+Acționează ca un senior Python developer. Lucrezi în `E:\tvtester`, repository `peceteion-arch/tvul`.
+
+Inspectează implementarea existentă din commitul `pas2`. NU reimplementa CDP și NU face refactorizări generale.
+
+**Obiectiv: corectarea implementării CDP astfel încât evenimentele reale Google Chrome să fie procesate corect.**
+
+Am identificat următoarele probleme care trebuie verificate și rezolvate:
+
+1. `Network.requestWillBeSentExtraInfo` este procesat în prezent prin `on_request_will_be_sent()`, deși are altă structură decât `Network.requestWillBeSent`. Nu trebuie să suprascrie URL-ul, metoda sau initiator-ul deja corelate. Implementează un handler separat care completează numai informațiile disponibile, în special header-ele relevante.
+
+2. Citirea header-elor trebuie să fie case-insensitive. Asigură extragerea corectă a `Referer` atât din `Referer`, cât și din `referer`, fără să păstrezi Cookie, Set-Cookie sau Authorization.
+
+3. Corectează `CdpCorrelator.on_response_received()` pentru structura REALĂ a evenimentului CDP `Network.responseReceived`:
+   - `requestId`;
+   - `type` la nivelul evenimentului;
+   - `frameId`;
+   - `response.url`;
+   - `response.status`;
+   - `response.headers`.
+
+   Nu adapta evenimentele reale la structura artificială folosită de testele actuale.
+
+4. Corelează `frameId` cu URL-ul frame-ului, folosind evenimentele CDP corespunzătoare sau o metodă sigură de obținere a URL-ului. Dacă informația nu este disponibilă, lasă câmpul gol. Nu inventa valori.
+
+5. Verifică redirect-urile și păstrarea initiator-ului inițial. Nu pierde Referer-ul și metoda HTTP în cazul redirect-urilor sau al evenimentelor ExtraInfo.
+
+6. Verifică atașarea și detașarea CDP. Dacă `Network.enable` eșuează după crearea sesiunii, sesiunea trebuie curățată corect. Detașarea nu trebuie să afecteze pagina Chrome sau alte funcționalități.
+
+**Teste obligatorii:**
+
+- Folosește payload-uri conforme cu structura reală CDP, nu payload-uri artificiale cu `params.type`.
+- Testează `requestWillBeSent` urmat de `requestWillBeSentExtraInfo`.
+- Demonstrează că ExtraInfo nu șterge URL-ul, metoda și initiator-ul.
+- Testează header-ele `Referer` și `referer`.
+- Testează `responseReceived` cu `type` la nivel superior.
+- Testează redirect cu păstrarea corectă a metadatelor.
+- Testează `frameId` și asocierea cu URL-ul frame-ului.
+- Testează deduplicarea Playwright/CDP.
+- Testează eșecul `Network.enable` și curățarea sesiunii.
+- Păstrează testele existente și compatibilitatea cu HLS/DASH.
+
+**Constrângeri:**
+
+- Nu modifica TvTun, recheck, monitorizarea automată sau exportul M3U.
+- Nu modifica salvarea URL-urilor în catalog.
+- Nu introduce FFprobe sau FFmpeg încă.
+- Nu schimba comportamentul playerului și verdictul `VERDICT`.
+- Nu elimina colectarea Playwright existentă.
+- Nu loga tokenuri, Cookie sau Authorization.
+- Modifică numai fișierele strict necesare.
+
+Rulează testele relevante și, dacă este posibil, întreaga suită de teste. Raportează exact comenzile executate, rezultatele și eventualele limitări. Nu declara testele trecute dacă nu au fost executate.

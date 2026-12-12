@@ -69,14 +69,48 @@ class Capture:
         """Deschide o sesiune CDP pe pagina existentă (nu pornim al doilea browser).
 
         Evenimentele `Network.responseReceived` completează candidații păstrați
-        deja de Playwright (prin `on_response`) cu `initiator_url` și alte
-        metadate, deduplicat după URL. Dacă CDP nu e disponibil, returnează
-        `False` și restul fluxului funcționează.
+        deja de Playwright (prin `on_response`) cu `initiator_url`, `frame_url`
+        și alte metadate, deduplicat după URL. Dacă CDP nu e disponibil,
+        returnează `False` și restul fluxului funcționează.
+
+        Păstrează și o mapare `frameId` → URL (prin `Page.getFrameTree`), ca
+        `frame_url` să fie completat la `Network.responseReceived` (cerința 4
+        din pas3). Dacă paginile s-au schimbat, `Capture` poate re-cheama
+        `register_frames` (idempotent, no-op dacă CDP e inactiv).
         """
         observer = CdpObserver(self._correlator)
         self._cdp = observer
         observer.set_on_meta(self._on_cdp_meta)
-        return await observer.attach(context, page)
+        ok = await observer.attach(context, page)
+        if ok:
+            await self.register_frames(page)
+        return ok
+
+    async def register_frames(self, page: Page) -> None:
+        """Reîmprospătează maparea `frameId` ↔ URL (cerința 4, pas3).
+
+        Folosește `Page.getFrameTree` prin CDP pentru a primi `frameId`-ul
+        opac al lui Chrome, corelat cu URL-ul real. Dacă CDP nu e activ sau
+        nu e disponibil, e no-op (fără să ridice).
+        """
+        if self._cdp is None or self._cdp.session is None:
+            return
+        try:
+            tree = await self._cdp.session.send("Page.getFrameTree")
+            frames: list[dict[str, str]] = []
+
+            def _walk(node: dict) -> None:
+                child = node.get("frame") or {}
+                if child.get("id"):
+                    frames.append({"frameId": child["id"],
+                                   "url": child.get("url", "")})
+                for sub in node.get("childFrames") or []:
+                    _walk(sub)
+
+            _walk(tree.get("frameTree") or {})
+            self._correlator.set_frames(frames)
+        except Exception:  # noqa: BLE001 - sesiunea s-a închis / frame absent
+            pass
 
     async def detach_cdp(self) -> None:
         if self._cdp is not None:
