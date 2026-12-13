@@ -1,0 +1,128 @@
+Lucrează în `E:\tvtester`, repository `peceteion-arch/tvul`.
+
+Execută corecțiile tehnice de mai jos. Acestea sunt rezultate din auditul independent al commitului `pas9` (`ca8d47f`).
+
+Nu face un audit general și nu schimba arhitectura proiectului.
+
+## 1. Corectează schema evenimentelor CDP
+
+Fișier: `tvtester/engine/cdp.py`
+
+Folosește schema reală Chrome DevTools Protocol pentru următoarele evenimente:
+
+- `Network.requestWillBeSent`
+- `Network.requestWillBeSentExtraInfo`
+- `Network.responseReceived`
+- `Network.responseReceivedExtraInfo`
+
+Reguli obligatorii:
+
+1. `redirectHasExtraInfo` aparține `requestWillBeSent`, când există `redirectResponse`.
+2. `hasExtraInfo` aparține `responseReceived`.
+3. `requestWillBeSentExtraInfo` conține informații suplimentare despre cerere, în principal header-ele efective ale cererii.
+4. `responseReceivedExtraInfo` conține informații suplimentare despre răspuns, inclusiv `headers` și `statusCode`.
+5. Nu căuta câmpuri în evenimente în care protocolul nu le definește.
+6. Nu confunda Content-Type din cerere cu Content-Type din răspuns.
+
+Referință oficială:
+https://chromedevtools.github.io/devtools-protocol/tot/Network/
+
+## 2. Corectează corelarea redirecturilor
+
+În `CdpCorrelator`:
+
+- Păstrează separat starea cererilor și a răspunsurilor.
+- Tratează redirecturile multiple care reutilizează același requestId.
+- Nu transfera automat Referer sau Content-Type între cereri.
+- Preia Referer-ul din header-ele cererii curente când este disponibil.
+- Nu folosi header-ele cererii drept Content-Type al răspunsului.
+- Folosește `redirectHasExtraInfo` și `hasExtraInfo` numai în evenimentele lor reale.
+- Gestionează ExtraInfo primit înainte sau după evenimentul principal.
+- Dacă asocierea unui ExtraInfo cu un anumit răspuns din lanț nu poate fi demonstrată, nu aplica metadatele acelui răspuns.
+
+Nu inventa identificatori de generație. Nu presupune că simplul `requestId` distinge redirecturile.
+
+Dacă este necesară o coadă de evenimente ExtraInfo pentru fiecare requestId, implementeaz-o numai în conformitate cu ordinea și semantica protocolului.
+
+## 3. Corectează responseReceivedExtraInfo
+
+`on_response_received_extra_info()` trebuie să:
+
+- folosească `statusCode` când este disponibil;
+- folosească Content-Type din header-ele răspunsului;
+- păstreze metadatele deja cunoscute;
+- accepte ordinea ExtraInfo înainte/după `responseReceived`;
+- nu atribuie informațiile unui răspuns greșit dintr-un lanț de redirecturi;
+- nu presupună existența câmpurilor `hasExtraInfo` sau `redirectHasExtraInfo` în acest eveniment.
+
+Nu păstra Cookie, Set-Cookie sau Authorization în metadatele candidatului.
+
+## 4. Corectează reemiterea și deduplicarea
+
+În `CdpObserver._maybe_emit()`:
+
+- Compară toate câmpurile relevante: URL, status, Content-Type, Referer, method, resource_type, frame_url și initiator_url.
+- Nu emite din nou metadate identice.
+- Permite reemiterea când apare o informație nouă, corect asociată.
+- Nu pierde metadatele deja cunoscute la reemitere.
+- Curăță starea de deduplicare când cererea este eliminată.
+- Evită acumularea nelimitată a stării interne.
+
+## 5. Repară testele false sau cu payload-uri invalide
+
+Fișier: `tests/test_cdp.py`
+
+Corectează în mod special:
+
+- `test_redirect_with_redirecthasextrainfo_false`
+- `test_redirect_with_redirecthasextrainfo_true_and_metadata`
+- `test_attach_network_enable_failure`
+- `test_attach_page_enable_failure`
+- `test_reemit_preserves_metadata`
+- `test_extrainfo_before_and_after_response`
+
+Cerințe:
+
+- Testele trebuie să trimită evenimente cu structura reală CDP.
+- Creează cererea inițială înainte de a testa redirectul.
+- `redirectHasExtraInfo` trebuie transmis prin `requestWillBeSent`.
+- `hasExtraInfo` trebuie transmis prin `responseReceived`.
+- `responseReceivedExtraInfo` trebuie să conțină câmpuri reale, de exemplu `requestId`, `headers` și `statusCode`.
+- Nu înghiți excepții în teste.
+- Nu folosi `except Exception: pass`.
+- Nu considera un test trecut dacă testul nu a executat efectiv verificările.
+- La eșecul `Network.enable`, verifică faptul că sesiunea este curățată și detașată.
+- Testul `Page.enable` trebuie să verifice efectiv comportamentul fără a depinde de un import lipsă sau de o excepție ignorată.
+
+Păstrează testele existente care sunt corecte și adaugă numai testele necesare pentru acoperirea comportamentului real.
+
+## 6. Limitele modificării
+
+Modifică numai:
+
+- `tvtester/engine/cdp.py`
+- `tests/test_cdp.py`
+
+Nu modifica `capture.py`, `candidates.py`, `canale_tv.py`, monitorizarea LIVE/VOD, recheck, retry, M3U sau catalogul.
+
+Nu implementa încă FFprobe sau FFmpeg.
+
+Nu porni un al doilea Chrome.
+
+Nu face commit.
+
+## 7. Testare obligatorie
+
+Execută:
+
+`pytest tests/test_cdp.py -q`
+
+`pytest tests/test_candidates.py -q`
+
+`pytest tests --ignore=tests/test_capture_integration.py -q`
+
+Nu modifica testele doar pentru a obține rezultate verzi.
+
+Raportează rezultatul exact al fiecărei comenzi, numărul de teste trecute/eșuate și fișierele modificate.
+
+Nu declara pasul închis dacă testele nu verifică efectiv payload-urile și ordinea evenimentelor CDP reale.
