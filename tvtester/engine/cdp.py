@@ -21,15 +21,22 @@ class CdpCorrelator:
         self.requests: dict[str, dict[str, Any]] = {}
         self.responses: dict[str, dict[str, Any]] = {}
         self._frames: dict[str, str] = {}
-        self._pending_request_extra: dict[str, list[dict[str, Any]]] = {}
-        self._pending_response_extra: dict[str, list[dict[str, Any]]] = {}
-        # Sloturi de răspuns pentru ExtraInfo, alocate la fiecare `responseReceived`
-        # (fără redirect), în ordinea apariției. Un requestId e reutilizat de
-        # fiecare redirect, de aceea folosim o listă per requestId — nu un dict
-        # — ca să nu aplicăm automat toate ExtraInfo-urile unei singure stări.
-        # O intrare marcată `None` înseamnă „slot alocat, aștept ExtraInfo";
-        # intrarea cu evenimentul stocate înseamnă „ExtraInfo asociat acestui răspuns".
-        self._resp_extra_slots: dict[str, list[dict[str, Any] | None]] = {}
+        # Sloturi de asociere ExtraInfo, per `requestId`. Un `requestId` e
+        # reutilizat de fiecare redirect, de aceea folosim o listă de sloturi
+        # în ordinea evenimentelor. Fiecare `requestWillBeSent` alocă un slot
+        # `request`, fiecare `responseReceived` alocă un slot `response`. Un
+        # slot e dict `{"kind": "request"|"response", "event": dict|None}`
+        # — `event` e `None` cât timp slotul e „deschis" (aștept ExtraInfo).
+        # `kind` guvernează ce fel de ExtraInfo poate completa slotul:
+        #  - un slot `request` poate fi completat doar de `requestWillBeSentExtraInfo`;
+        #  - un slot `response` poate fi completat doar de `responseReceivedExtraInfo`.
+        # Nu inventăm identificatori de generație: ordinea apariției + `kind`
+        # sunt singurele probe de asociere disponibile.
+        self._slots: dict[str, list[dict[str, Any]]] = {}
+        # Eventuri ExtraInfo stocate în avans, pentru un hop care nu a apărut
+        # încă. `pending` e o listă de `{"kind": ..., "event": ...}`; la
+        # alocarea unui slot nou de tip corespunzător, le transferăm ordonat.
+        self._pending_extra: dict[str, list[dict[str, Any]]] = {}
 
     def on_request_will_be_sent(self, event: dict[str, Any]) -> None:
         req_id = event.get("requestId", "")
@@ -58,12 +65,17 @@ class CdpCorrelator:
         }
 
         redir_resp = event.get("redirectResponse")
+        # Închidem sloturile `request` deschise ANTERIOARE acestui event:
+        # un nou `requestWillBeSent` înlocuiește hopul anterior, deci
+        # ExtraInfo de request care ar fi apărut în interval aparține hopului
+        # curent, nu celui anterior.
+        self._close_open_request_slots(req_id)
+
         if redir_resp:
             # Răspunsul de redirect: e marcat ca redirect, deci `build_meta`
-            # nu-l emite ca candidat. `redirectHasExtraInfo` (când e `True`)
-            # arată că urmează un `requestWillBeSentExtraInfo` pentru cererea
-            # curentă — nu alocăm sloturi: asocierea ExtraInfo se face pe
-            # `requestId` + ordinea apariției (ultimul slot așteptat).
+            # nu-l emite ca candidat. Alocăm un slot `response` orientat spre
+            # răspunsul de redirect — un `responseReceivedExtraInfo` pentru
+            # acest hop se va completa aici, NU la un hop ulterior.
             redir_url = _clean(redir_resp.get("url", ""))
             redir_status = int(redir_resp.get("status") or 302)
             self.responses[req_id] = {
@@ -71,29 +83,104 @@ class CdpCorrelator:
                 "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id),
                 "is_redirect": True
             }
+            self._allocate_slot(req_id, "response")
+            # `redirectHasExtraInfo` (când e `True`) arată că urmează un
+            # `requestWillBeSentExtraInfo` pentru cererea curentă. Alocăm un
+            # slot `request` doar când e demonstrabil (indicatorul e `True`).
+            # Când e `False`, nu alocăm: un ExtraInfo de request sosit aici
+            # NU se asociază cu hopul curent (asociere nedemonstrabilă).
+            if event.get("redirectHasExtraInfo") is True:
+                self._allocate_slot(req_id, "request")
+        else:
+            # Cerere inițială: alocăm totuși un slot `request` — CDP poate
+            # emite `requestWillBeSentExtraInfo` indiferent de indicator.
+            # Asocierea se face pe ultimul slot deschis de tip `request`.
+            self._allocate_slot(req_id, "request")
 
-        # ExtraInfo de cerere stocate în avans se aplică acum pe starea curentă.
-        if req_id in self._pending_request_extra:
-            for extra in self._pending_request_extra[req_id]:
-                self._apply_request_extra(req_id, extra)
-            del self._pending_request_extra[req_id]
-
+        # Transferăm `pending` de request pe slotul alocat (dacă există).
+        self._transfer_pending(req_id, "request")
         self._evict()
+
+    def _close_open_request_slots(self, req_id: str) -> None:
+        """Marchează sloturile `request` deschise ca închise (ne-activabile).
+
+        Se cheamă la începutul unui nou `requestWillBeSent` pentru a închide
+        orice slot `request` rămas deschis de hopul anterior. Folosim un
+        marker `"_closed": True` pentru a distinge un slot „închis, dar
+        alocat" de unul „deschis, aștept ExtraInfo".
+        """
+        for s in self._slots.get(req_id, []):
+            if s.get("kind") == "request" and s.get("event") is None:
+                s["_closed"] = True
 
     def on_request_extra_info(self, event: dict[str, Any]) -> None:
         req_id = event.get("requestId", "")
         if not req_id: return
-        if req_id not in self.requests:
-            self._pending_request_extra.setdefault(req_id, []).append(event)
+        slots = self._slots.get(req_id, [])
+        # Luăm ultimul slot `request` deschis (în așteptare). Ordinea apariției
+        # — asociere demonstrabilă.
+        target = self._last_open_slot(slots, "request")
+        if target is None:
+            # Niciun slot de request alocat încă: stocare `pending` ca să se
+            # aplice când un `requestWillBeSent` va aloca slotul.
+            self._pending_extra.setdefault(req_id, []).append(
+                {"kind": "request", "event": event}
+            )
             return
+        target["event"] = event
         self._apply_request_extra(req_id, event)
+
+    def _allocate_slot(self, req_id: str, kind: str) -> None:
+        self._slots.setdefault(req_id, []).append({"kind": kind, "event": None})
+
+    def _last_open_slot(self, slots: list[dict[str, Any]], kind: str) -> dict[str, Any] | None:
+        """Ultimul slot de tip `kind` care e încă deschis (`event is None`,
+        `not _closed`). Un slot închis (redirect cu `redirectHasExtraInfo=False`)
+        nu mai poate primi ExtraInfo — asociere nedemonstrabilă."""
+        for s in reversed(slots):
+            if s.get("kind") == kind and s.get("event") is None and not s.get("_closed"):
+                return s
+        return None
+
+    def _transfer_pending(self, req_id: str, kind: str) -> None:
+        """Transferăm evenimentele `pending` de tip `kind` pe slotul deschis.
+
+        Dacă nu există slot deschis de tip corespunzător, rămân în `pending`
+        (se vor transfera la următoarea alocare). `pending` e ordonat — primii
+        eventuri ajung pe primul slot, urmare pe al doilea, etc.
+        """
+        pend = self._pending_extra.get(req_id, [])
+        if not pend: return
+        slots = self._slots.get(req_id, [])
+        still_pending: list[dict[str, Any]] = []
+        applied = 0
+        for p in pend:
+            if p.get("kind") != kind:
+                still_pending.append(p)
+                continue
+            # Alocăm pe ultimul slot deschis de tip corespunzător. Dacă e
+            # singurul, îl luăm; dacă nu există (slot alocat deja de alt
+            # `requestWillBeSent`), rămâne `pending`.
+            target = self._last_open_slot(slots, kind)
+            if target is None:
+                still_pending.append(p)
+                continue
+            target["event"] = p["event"]
+            if kind == "request":
+                self._apply_request_extra(req_id, p["event"])
+            else:
+                self._apply_response_extra_fields(req_id, p["event"])
+            applied += 1
+        if applied:
+            # Recalculez `pending`: păstrez doar cele care nu s-au aplicat.
+            # Simplu: rescriu lista cu `still_pending` + cele rămase.
+            self._pending_extra[req_id] = still_pending
 
     def _apply_request_extra(self, req_id: str, event: dict[str, Any]) -> None:
         """Aplică un `requestWillBeSentExtraInfo` pe starea curentă a cererii.
 
-        Evident, nu salvăm Content-Type din cerere ca `content_type` al
-        răspunsului — cererea nu dovedește ce tip de media a servit serverul.
-        Salvezăm doar `referer` (când e disponibil).
+        Nu salvăm `Content-Type` din cerere: nu e dovadă a tipului de media
+        servit de server. Salvezăm doar `referer` (când e disponibil).
         """
         req = self.requests.get(req_id)
         if not req: return
@@ -117,55 +204,45 @@ class CdpCorrelator:
             "url": url, "status": status, "content_type": ct, "is_redirect": False,
             "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id)
         }
-        # Slot de ExtraInfo pentru răspunsul curent, alocat în ordinea apărutului.
-        # Slotul e `None` (în așteptare): dacă `hasExtraInfo` din event e `True`,
-        # un `responseReceivedExtraInfo` îl va completa. Dacă e `False`, rămâne
-        # `None` — asocierea ordonată nu îl atinge.
-        self._resp_extra_slots.setdefault(req_id, []).append(None)
-        if req_id in self._pending_response_extra:
-            # ExtraInfo-uri stocate în avans: le asociem ordonat pe sloturile
-            # alocate (ultimul `None` → primul event, etc.), apoi aplicăm
-            # câmpurile pe răspunsul curent.
-            for extra in self._pending_response_extra[req_id]:
-                self._apply_response_extra_fields(req_id, extra)
-            del self._pending_response_extra[req_id]
+        # `hasExtraInfo` decide orientarea slotului:
+        #  - `True`/absent: alocăm slot `response` (ExtraInfo urmează).
+        #  - `False`: alocăm totuși slot `response` (răspunsul curent e
+        #    definit, dar nu așteptăm ExtraInfo — slotul rămâne deschis,
+        #    `pending` de tip `response` nu se va aplica pe el).
+        self._allocate_slot(req_id, "response")
+        # Transferăm `pending` de response pe slotul alocat. Dacă `hasExtraInfo`
+        # e `False`, nu transferăm: asocierea nu e demonstrabilă.
+        if event.get("hasExtraInfo") is not False:
+            self._transfer_pending(req_id, "response")
         return self.build_meta(req_id)
 
     def on_response_received_extra_info(self, event: dict[str, Any]) -> dict[str, Any] | None:
         req_id = event.get("requestId", "")
         if not req_id: return None
-        # ExtraInfo sosit ÎNAINTE de responseReceived pentru acest răspuns:
-        # îl stocăm ca `pending` — se aplică la următorul responseReceived.
-        # Dacă a apărut deja un slot (responseReceived anterior, ExtraInfo întârziat),
-        # îl asociem acelui slot.
-        slots = self._resp_extra_slots.setdefault(req_id, [])
-        applied = False
-        # Cel mai recent slot care nu e completat și nu e marcat ca "nu are ExtraInfo".
-        # Aici luăm ultimul slot care e `None` (încă în așteptare) — ordonare strictă.
-        for i in range(len(slots) - 1, -1, -1):
-            if slots[i] is None:
-                slots[i] = event
-                applied = True
-                break
-        if not applied:
-            # Niciun slot așteptat (ExtraInfo sosit înainte de orice
-            # `responseReceived`): se stocare `pending` ca să se aplice când
-            # `responseReceived` alocă slotul.
-            self._pending_response_extra.setdefault(req_id, []).append(event)
+        slots = self._slots.get(req_id, [])
+        # Luăm ultimul slot `response` deschis. Dacă există, asociem acolo
+        # (asociere ordonată, demonstrabilă). Dacă nu există încă, stocare
+        # `pending` — se va transfera la următorul `responseReceived`.
+        target = self._last_open_slot(slots, "response")
+        if target is None:
+            self._pending_extra.setdefault(req_id, []).append(
+                {"kind": "response", "event": event}
+            )
             return None
-        # Aplică efectiv evenimentul pe răspunsul curent (headers, statusCode).
+        target["event"] = event
         self._apply_response_extra_fields(req_id, event)
         return self.build_meta(req_id)
 
     def _apply_response_extra_fields(self, req_id: str, event: dict[str, Any]) -> None:
         """Aplică câmpurile unui `responseReceivedExtraInfo` pe răspunsul curent.
 
-        Precondiție: evenimentul e deja asociat unui slot alocat (bookkeeping
-        e responsabilitatea caller-ului). Dacă răspunsul e redirect, nu se
-        aplică nimic.
+        Se aplică pe `responses[req_id]` — starea curentă. Dacă e un redirect,
+        nu se aplică nimic: `is_redirect=True` înseamnă că slotul corespunzător
+        e unul de redirect, dar `build_meta` nu-l emite ca candidat, deci
+        aplicarea nu ar fi vizibilă.
         """
         resp = self.responses.get(req_id)
-        if not resp or resp.get("is_redirect"): return
+        if not resp: return
         h = event.get("headers") or {}
         ct = _clean(_header_ci(h, "content-type"))
         if ct: resp["content_type"] = ct
@@ -195,8 +272,7 @@ class CdpCorrelator:
     def _resolve_frame_url(self, fid: str) -> str: return self._frames.get(fid, "")
     def forget(self, rid: str) -> None:
         self.requests.pop(rid, None); self.responses.pop(rid, None)
-        self._pending_request_extra.pop(rid, None); self._pending_response_extra.pop(rid, None)
-        self._resp_extra_slots.pop(rid, None)
+        self._slots.pop(rid, None); self._pending_extra.pop(rid, None)
     def _evict(self) -> None:
         while len(self.requests) > self.max_requests: self.forget(next(iter(self.requests)))
 
