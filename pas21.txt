@@ -1,0 +1,130 @@
+Lucrează în E:\tvtester, repository peceteion-arch/tvul.
+
+PASUL 21 – Audit și corectarea gestionării ExtraInfo pending
+
+Auditul pas20 a identificat probleme rămase în CdpCorrelator. Modifică efectiv codul, nu documentația.
+
+1. Fișiere permise
+
+Modifică exclusiv:
+
+tvtester/engine/cdp.py
+
+tests/test_cdp.py
+
+Nu modifica alte module. Nu crea fișiere suplimentare.
+
+2. Corecții obligatorii
+
+A. Asocierea ExtraInfo
+
+Analizează _first_open_slot(), on_request_extra_info() și on_response_received_extra_info().
+
+Nu considera asocierea FIFO automat demonstrabilă.
+
+Verifică dacă există mai multe sloturi eligibile pentru același requestId și tip de eveniment.
+
+Nu aplica metadate unui hop dacă asocierea este ambiguă.
+
+Nu transfera ExtraInfo între hopuri.
+
+Păstrează separat request și response ExtraInfo.
+
+Nu modifica starea hopului curent când evenimentul aparține unui hop anterior.
+
+Verifică deciziile folosind semantica protocolului oficial CDP, nu presupuneri.
+
+B. Pending
+
+Gestionează explicit evenimentele ExtraInfo sosite înaintea evenimentelor principale.
+
+Pentru responseReceivedExtraInfo, respectă hasExtraInfo din responseReceived.
+
+Dacă hasExtraInfo=False, elimină orice pending care nu mai poate fi asociat acelui răspuns.
+
+Nu păstra evenimente pending fără limită.
+
+Introdu o limită justificată pentru numărul de evenimente pending și curăță datele expirate sau imposibil de asociat.
+
+forget() și _evict() trebuie să elimine toate datele asociate, inclusiv pending.
+
+Nu elimina evenimente valide doar pentru a simplifica implementarea.
+
+C. Integritatea metadatelor
+
+Verifică izolarea:
+
+Referer;
+
+status;
+
+Content-Type;
+
+URL;
+
+hop curent versus hop anterior.
+
+Content-Type trebuie să provină exclusiv din răspuns. statusCode din ExtraInfo trebuie aplicat numai răspunsului corect.
+
+3. Teste obligatorii
+
+Adaugă teste pentru:
+
+requestWillBeSentExtraInfo înainte de requestWillBeSent.
+
+responseReceivedExtraInfo înainte de responseReceived, cu hasExtraInfo=True.
+
+hasExtraInfo=False și pending response existent.
+
+Mai multe sloturi eligibile și asociere ambiguă.
+
+ExtraInfo întârziat după unul sau mai multe redirecturi.
+
+Două redirecturi succesive.
+
+Două requestId independente.
+
+Limitarea și curățarea pending.
+
+forget() elimină toate datele.
+
+_evict() elimină și pending.
+
+Nicio contaminare între metadatele hopurilor.
+
+Testele trebuie să verifice valorile efective din _hops, _slots, _pending_extra, requests și responses.
+
+Nu inventa secvențe CDP și nu pretinde că o asociere este garantată dacă documentația nu o garantează.
+
+4. Verificare
+
+Rulează:
+
+pytest tests/test_cdp.py -q
+pytest tests/test_candidates.py -q
+pytest tests --ignore=tests/test_capture_integration.py -q
+
+5. Condiții finale
+
+Modificări reale în cod și teste.
+
+Nicio modificare în alte fișiere.
+
+Nu face commit și nu face push.
+
+Nu modifica testele doar pentru a obține rezultate verzi.
+
+Nu declara pasul rezolvat dacă rămân asocieri ExtraInfo nedemonstrate.
+
+La final raportează concis:
+
+funcțiile modificate;
+
+defectele corectate;
+
+testele adăugate;
+
+rezultatul exact al comenzilor;
+
+
+Execută implementarea concretă. Nu te opri la analiză.
