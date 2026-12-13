@@ -1,0 +1,29 @@
+Separarea Content-Type (cdp.py):
+
+    build_meta() -> content_type doar resp.get("content_type", "") - fără fallback la req.
+
+    CT provine exclusiv din responseReceived (headers / mime) sau responseReceivedExtraInfo.
+
+    _apply_request_extra nu salvează CT din cerere, doar referer.
+
+2. Ciclul de viață ExtraInfo:
+
+    Sloturi ordonate per requestId (_resp_extra_slots): fiecare responseReceived alocă un slot None; responseReceivedExtraInfo completează ultimul slot None (asociere ordonată, nu „toate la o stare").
+
+    ExtraInfo sosit înainte de responseReceived -> stocat pending, aplicat la alocare.
+
+    Redirect-urile (is_redirect=True) nu primesc ExtraInfo de răspuns; forget() curăță sloturile.
+
+    Fără identificatori de generație inventați.
+
+3. Testele de contaminare: cele 7 scenarii obligatorii sunt acoperite de test_cdp.py (19 teste), inclusiv izolarea explicită Referer/status/CT între redirecturi succesive și între cereri diferite.
+
+Rezultate comenzi:
+
+    pytest tests/test_cdp.py -q -> 19 passed in 0.21s
+
+    pytest tests/test_candidates.py -q -> 24 passed in 0.21s
+
+    pytest tests --ignore=tests/test_capture_integration.py -q -> 258 passed, 4 skipped in 5.85s
+
+Concluzie fișiere: Fișiere modificate: niciunul în acest pas - cdp.py și test_cdp.py erau deja în starea cerută. Testele demonstrează izolarea metadatelor în redirecturi succesive, deci pasul poate fi considerat închis.
