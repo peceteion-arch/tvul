@@ -1,8 +1,9 @@
-"""Teste pentru Pas 10: corelarea CDP conform schemei reale și corectarea testelor false."""
+"""Teste pentru Pas 11: corelarea CDP conform schemei reale și corectarea testelor false.
+"""
 
 import asyncio
-import pytest
 import functools
+import pytest
 from typing import Any
 
 from tvtester.engine.cdp import CdpCorrelator, CdpObserver
@@ -38,7 +39,7 @@ class _FakeContext:
 # ============================================================================
 
 def test_redirect_lifecycle_and_isolation():
-    """Testăm redirectul folosind schema reală conform pas10.txt."""
+    """Test redirect conform pas11: initiator_url păstrat, referer resetat."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -61,102 +62,169 @@ def test_redirect_lifecycle_and_isolation():
     })
 
     assert c.requests["r1"]["url"] == "http://redir/b"
-    assert c.requests["r1"]["referer"] == "" # Resetat la redirect
+    assert c.requests["r1"]["referer"] == ""  # Resetat la redirect (nu e moștenit)
     assert c.requests["r1"]["redirected_from"] == "http://orig/a"
-    assert c.requests["r1"]["initiator_url"] == "http://p.js"
+    assert c.requests["r1"]["initiator_url"] == "http://p.js"  # Păstrat din requestul inițial
 
     # 3. Response final
     obs.on_response_received({
         "requestId": "r1",
         "type": "Document",
-        "response": {"url": "http://redir/b", "status": 200, "headers": {}}
+        "response": {"url": "http://redir/b", "status": 200, "headers": {"Content-Type": "video/mp4"}}
     })
 
     assert len(emitted) == 1
     assert emitted[0]["url"] == "http://redir/b"
     assert emitted[0]["status"] == 200
+    assert emitted[0]["content_type"] == "video/mp4"
+    assert emitted[0]["initiator_url"] == "http://p.js"
 
-def test_redirect_no_contamination():
+def test_redirect_with_redirecthasextrainfo_false():
+    """Test redirectHasExtraInfo=False în requestWillBeSent."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
     obs.set_on_meta(emitted.append)
 
-    # 1. Request 1 + ExtraInfo
-    c.on_request_will_be_sent({"requestId": "r1", "request": {"url": "http://orig/1"}})
-    obs.on_request_extra_info({"requestId": "r1", "headers": {"Referer": "http://ref-1/"}})
-
-    # 2. Redirect
+    # Crează cererea inițială
     c.on_request_will_be_sent({
         "requestId": "r1",
-        "request": {"url": "http://target/2"},
-        "redirectResponse": {"url": "http://orig/1", "status": 302}
+        "request": {"url": "http://orig/a", "method": "GET", "headers": {"Referer": "http://ref-1/"}},
+        "type": "Document"
     })
 
-    # Verificăm că Referer-ul vechi NU a fost transferat
-    assert c.requests["r1"]["referer"] == ""
+    # Redirect cu redirectHasExtraInfo=False
+    c.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://target/b", "method": "GET", "headers": {"Referer": "http://ref-2/"}},
+        "type": "Document",
+        "redirectResponse": {"url": "http://orig/a", "status": 302},
+        "redirectHasExtraInfo": False
+    })
 
-    # 3. Response final
+    # Verificăm că refererul vechi NU a fost transferat automat la redirect
+    assert c.requests["r1"]["referer"] == ""  # Resetat
+
     obs.on_response_received({
         "requestId": "r1",
-        "response": {"url": "http://target/2", "status": 200}
+        "response": {"url": "http://target/b", "status": 200, "headers": {"Content-Type": "application/json"}}
     })
 
     assert len(emitted) == 1
-    assert emitted[0]["referer"] == ""
+    assert emitted[0]["referer"] == ""  # Referer nu a fost transferat la redirect
+    assert emitted[0]["content_type"] == "application/json"
+
+def test_redirect_with_redirecthasextrainfo_true_and_metadata():
+    """Test redirectHasExtraInfo=True cu metadate suplimentare în ExtraInfo."""
+    c = CdpCorrelator()
+    obs = CdpObserver(c)
+    emitted = []
+    obs.set_on_meta(emitted.append)
+
+    # Crează cererea inițială
+    c.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://orig/a", "method": "GET"},
+        "type": "Document"
+    })
+
+    # Redirect cu redirectHasExtraInfo=True
+    c.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://target/b", "method": "GET", "headers": {}},
+        "type": "Document",
+        "redirectResponse": {"url": "http://orig/a", "status": 302},
+        "redirectHasExtraInfo": True
+    })
+
+    # ExtraInfo pentru noua cerere (poate veni după redirect)
+    obs.on_request_extra_info({
+        "requestId": "r1",
+        "headers": {"Referer": "http://late-ref/", "Content-Type": "video/mp4"}
+    })
+
+    obs.on_response_received({
+        "requestId": "r1",
+        "response": {"url": "http://target/b", "status": 200, "headers": {}}
+    })
+
+    assert len(emitted) == 1
+    assert emitted[0]["referer"] == "http://late-ref/"
+    assert emitted[0]["content_type"] == "video/mp4"
 
 def test_extrainfo_before_and_after_response():
-    """Test ExtraInfo sosit în ordini diferite conform schemei reale."""
+    """Test ExtraInfo sosit înaintea și după evenimentul principal."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
     obs.set_on_meta(emitted.append)
 
     # Request
-    c.on_request_will_be_sent({"requestId": "r1", "request": {"url": "http://h/x"}})
+    c.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://h/x", "method": "GET"},
+        "type": "XHR"
+    })
 
-    # responseReceivedExtraInfo (Sosit ÎNAINTE de responseReceived)
+    # 1. requestWillBeSentExtraInfo (ÎNAINTE de responseReceived)
+    obs.on_request_extra_info({
+        "requestId": "r1",
+        "headers": {"Referer": "http://request-ref/", "Content-Type": "application/json"}
+    })
+
+    # 2. responseReceivedExtraInfo (ÎNAINTE de responseReceived)
     obs.on_response_received_extra_info({
         "requestId": "r1",
         "headers": {"Content-Type": "video/mp4"},
         "statusCode": 200
     })
 
-    # responseReceived
+    # 3. responseReceived
     obs.on_response_received({
         "requestId": "r1",
+        "type": "XHR",
         "response": {"url": "http://h/x", "status": 200},
         "hasExtraInfo": True
     })
 
     assert len(emitted) == 1
     assert emitted[0]["content_type"] == "video/mp4"
+    assert emitted[0]["referer"] == "http://request-ref/"
 
 def test_reemit_preserves_metadata():
-    obs = CdpObserver(CdpCorrelator())
+    """Test că reemiterea nu pierde metadatele deja cunoscute."""
+    c = CdpCorrelator()
+    obs = CdpObserver(c)
     emitted = []
     obs.set_on_meta(emitted.append)
 
-    obs.on_request_will_be_sent({
+    # Init
+    c.on_request_will_be_sent({
         "requestId": "r1",
         "request": {"url": "http://h/x"},
         "initiator": "http://init.js"
     })
 
+    # Răspuns inițial
     obs.on_response_received({
         "requestId": "r1",
-        "response": {"url": "http://h/x", "status": 200, "headers": {"Content-Type": "video/mp4"}}
+        "response": {"url": "http://h/x", "status": 200, "headers": {"Content-Type": "video/mp4"}},
+        "hasExtraInfo": True
     })
     assert len(emitted) == 1
+    assert emitted[0]["content_type"] == "video/mp4"
+    assert emitted[0]["initiator_url"] == "http://init.js"
 
-    # ExtraInfo ulterior (ex: Referer nou)
+    # ExtraInfo sosit ulterior cu Content-Type nou (câmp valid pentru responseReceivedExtraInfo)
     obs.on_response_received_extra_info({
         "requestId": "r1",
-        "headers": {"Referer": "http://late-ref/"}
+        "headers": {"Content-Type": "video/mpeg"},
+        "statusCode": 206
     })
     assert len(emitted) == 2
-    assert emitted[1]["content_type"] == "video/mp4" # Păstrat
-    assert emitted[1]["referer"] == "http://late-ref/" # Adăugat
+    assert emitted[1]["content_type"] == "video/mpeg"
+    assert emitted[1]["status"] == 206
+    assert emitted[1]["initiator_url"] == "http://init.js"  # Păstrat
 
 @run_async
 async def test_attach_detach_robustness():
@@ -174,7 +242,7 @@ async def test_attach_detach_robustness():
 
 @run_async
 async def test_attach_network_enable_failure():
-    """Test că eșecul Network.enable curăță sesiunea."""
+    """Test că eșecul Network.enable curăță sesiunea și detașează."""
     class BadSession(_FakeSession):
         async def send(self, m):
             if "Network.enable" in m: raise RuntimeError("Network.enable failed")
@@ -185,7 +253,22 @@ async def test_attach_network_enable_failure():
     result = await obs.attach(_FakeContext(session), None)
     assert result is False
     assert obs._session is None
-    assert session.detached is True # Trebuie să apeleze detach()
+    assert session.detached is True
+
+@run_async
+async def test_attach_page_enable_failure():
+    """Test că eșecul Page.enable nu oprește Network.capture."""
+    class PageFailSession(_FakeSession):
+        async def send(self, m):
+            if "Page.enable" in m: raise RuntimeError("Page.enable failed")
+            await super().send(m)
+
+    session = PageFailSession()
+    obs = CdpObserver()
+    result = await obs.attach(_FakeContext(session), None)
+    assert result is True
+    assert obs._session is not None
+    assert "Network" in session.enabled_domains
 
 def test_no_emission_for_non_success():
     obs = CdpObserver(CdpCorrelator())
@@ -203,7 +286,7 @@ def test_deduplication_and_cleanup():
 
     meta = {"url": "http://u", "status": 200, "content_type": "v", "method": "GET"}
     obs._maybe_emit("r1", meta=meta)
-    obs._maybe_emit("r1", meta=meta) # Duplicat
+    obs._maybe_emit("r1", meta=meta)  # Duplicat
     assert len(emitted) == 1
 
     obs.forget("r1")

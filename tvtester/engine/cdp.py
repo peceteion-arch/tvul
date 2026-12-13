@@ -40,15 +40,20 @@ class CdpCorrelator:
         redirect_resp = event.get("redirectResponse")
         if redirect_resp:
             redir_url = _clean(redirect_resp.get("url", ""))
+            # Salvăm răspunsul de redirect pentru istoric, dar îl marcam ca redirect
             self.responses[req_id] = {
                 "url": redir_url, "status": int(redirect_resp.get("status") or 302),
                 "content_type": _clean(_header_ci(redirect_resp.get("headers"), "content-type")),
                 "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id),
                 "is_redirect": True
             }
+            # Începem o stare nouă pentru cererea următoare
+            # Păstrăm initiator_url de la requestul anterior dacă eventul curent nu-l are
+            prev = self.requests.get(req_id)
+            prev_init = prev.get("initiator_url", "") if prev else ""
             self.requests[req_id] = {
                 "url": url, "method": method, "referer": "", "content_type": "",
-                "initiator_url": init, "resource_type": resource_type,
+                "initiator_url": init or prev_init, "resource_type": resource_type,
                 "redirected_from": redir_url
             }
         else:
@@ -68,7 +73,8 @@ class CdpCorrelator:
                     "redirected_from": ""
                 }
         if req_id in self._pending_request_extra:
-            for extra in self._pending_request_extra[req_id]: self._apply_request_extra(req_id, extra)
+            for extra in self._pending_request_extra[req_id]:
+                self._apply_request_extra(req_id, extra)
             del self._pending_request_extra[req_id]
         self._evict()
 
@@ -104,7 +110,8 @@ class CdpCorrelator:
             "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id)
         }
         if req_id in self._pending_response_extra:
-            for extra in self._pending_response_extra[req_id]: self._apply_response_extra(req_id, extra)
+            for extra in self._pending_response_extra[req_id]:
+                self._apply_response_extra(req_id, extra)
             del self._pending_response_extra[req_id]
         return self.build_meta(req_id)
 
@@ -210,7 +217,6 @@ class CdpObserver:
         if not meta or not meta.get("url") or not (200 <= meta.get("status", 0) < 300): return
 
         prev = self._emitted.get(rid)
-        # Emite dacă e prima dată sau dacă s-au actualizat câmpurile (ex: Content-Type sosit ulterior)
         if not prev or prev != meta:
             self._emitted[rid] = dict(meta)
             if self._on_meta: self._on_meta(meta)
