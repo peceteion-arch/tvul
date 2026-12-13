@@ -1,0 +1,175 @@
+Lucrează în E:\tvtester, repository peceteion-arch/tvul.
+
+PASUL 19 – IMPLEMENTARE REALĂ: corectarea asocierii CDP ExtraInfo la redirecturi
+
+IMPORTANT: Auditul direct al GitHub a confirmat că ultimul commit pas19 a modificat doar fișierul cu promptul. Codul nu a fost modificat. De data aceasta trebuie să implementezi efectiv corecțiile în Python.
+
+1. Fișiere permise
+
+Modifică exclusiv:
+
+tvtester/engine/cdp.py
+
+tests/test_cdp.py
+
+Nu modifica alte fișiere. Nu crea fișiere cu prompturi sau rapoarte.
+
+2. Analizează implementarea existentă
+
+Înainte de modificare, urmărește integral:
+
+CdpCorrelator.on_request_will_be_sent()
+
+on_request_extra_info()
+
+on_response_received()
+
+on_response_received_extra_info()
+
+mecanismul _slots și _pending_extra
+
+_consume_pending(), _consume_one()
+
+_apply_request_extra(), _apply_response_extra_fields()
+
+_sync_current_state()
+
+build_meta() și forget().
+
+Verifică semantica evenimentelor în protocolul oficial Chrome DevTools Protocol Network.
+
+Nu inventa identificatori de generație și nu presupune că evenimentele ExtraInfo sosesc într-o ordine fixă față de evenimentele principale.
+
+3. Corecții obligatorii
+
+A. Redirect și slotul request
+
+Fiecare hop trebuie să aibă propriul slot request, creat o singură dată.
+
+redirectHasExtraInfo se referă la hopul anterior.
+
+True păstrează slotul request existent al hopului anterior deschis.
+
+Nu crea un slot request duplicat pentru hopul anterior.
+
+False sau lipsa indicatorului închide slotul request anterior, dacă există.
+
+Hopul nou trebuie să primească propriul slot request.
+
+B. Redirect și slotul response
+
+redirectResponse aparține hopului anterior.
+
+Slotul response pentru redirect trebuie asociat hopului anterior.
+
+Creează slotul numai dacă redirectHasExtraInfo=True.
+
+Dacă indicatorul este False sau lipsește, nu lăsa un slot response deschis pentru redirect.
+
+Nu permite ca un ExtraInfo neprevăzut să fie asociat automat hopului următor.
+
+C. hasExtraInfo
+
+Folosește hasExtraInfo din responseReceived pentru a decide dacă răspunsul respectiv poate primi responseReceivedExtraInfo.
+
+False închide asocierea pentru acel răspuns.
+
+True permite asocierea, inclusiv când ExtraInfo a sosit înainte de responseReceived.
+
+Nu transfera evenimente pending între hopuri doar pentru că au același requestId.
+
+D. Evenimente pending
+
+Păstrează separat asocierea request ExtraInfo și response ExtraInfo.
+
+Un eveniment pending trebuie consumat numai dacă există o asociere demonstrabilă cu hopul respectiv.
+
+Nu atribui automat un eveniment pending ultimului hop.
+
+Dacă asocierea nu poate fi demonstrată, evenimentul rămâne neatribuit și nu modifică metadatele.
+
+E. Izolarea hopurilor
+
+ExtraInfo pentru un hop anterior nu trebuie să modifice starea hopului curent.
+
+_sync_current_state() trebuie apelat numai când evenimentul modifică efectiv hopul curent.
+
+Elimină fallback-ul care aplică ExtraInfo ultimului hop când indexul țintă este invalid.
+
+Păstrează izolarea Referer, status și Content-Type.
+
+Content-Type trebuie să provină din răspuns, nu din request.
+
+4. Teste obligatorii
+
+Corectează sau înlocuiește testele care folosesc secvențe CDP imposibile.
+
+Adaugă teste care verifică efectiv conținutul din _hops, requests, responses, _slots și _pending_extra pentru:
+
+Cerere inițială fără redirect.
+
+Redirect cu redirectHasExtraInfo=True.
+
+Redirect cu redirectHasExtraInfo=False.
+
+Lipsa indicatorului redirectHasExtraInfo.
+
+Absența sloturilor duplicate.
+
+Request ExtraInfo pentru hopul anterior.
+
+Request ExtraInfo pentru hopul nou.
+
+Response ExtraInfo pentru răspunsul redirectului.
+
+hasExtraInfo=True și False.
+
+ExtraInfo sosit înaintea evenimentului principal.
+
+ExtraInfo întârziat după apariția unui hop ulterior.
+
+Două redirecturi succesive cu același requestId.
+
+Două requestId diferite, fără contaminare între ele.
+
+Izolarea Referer, status și Content-Type.
+
+Evenimente pending care nu pot fi asociate în siguranță.
+
+Nu valida doar numărul evenimentelor emise. Verifică explicit metadatele fiecărui hop și faptul că starea curentă rămâne corectă.
+
+5. Verificare obligatorie
+
+Rulează și raportează rezultatul real al fiecărei comenzi:
+
+pytest tests/test_cdp.py -q
+pytest tests/test_candidates.py -q
+pytest tests --ignore=tests/test_capture_integration.py -q
+
+Nu modifica testele doar pentru a obține rezultate verzi. Testele trebuie să reflecte comportamentul real al protocolului CDP.
+
+6. Condiții de încheiere
+
+Modifică efectiv cele două fișiere.
+
+Verifică git diff și confirmă că există modificări reale în cod și teste.
+
+Verifică să nu existe modificări în alte fișiere.
+
+Nu face commit și nu face push.
+
+Nu declara pasul rezolvat dacă testele eșuează.
+
+La final prezintă:
+
+Ce funcții ai modificat.
+
+Ce defecte ai corectat.
+
+Ce teste noi ai adăugat.
+
+Rezultatul exact al celor trei comenzi.
+
+Rezultatul git diff --stat și git status --short.
+
+Nu te opri la analiză și nu modifica fișierul cu promptul. Execută implementarea concretă în codul Python.
