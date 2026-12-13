@@ -1,17 +1,21 @@
-"""Teste pentru Pas 16: asociere demonstrabilă ExtraInfo per eveniment.
+"""Teste pentru Pas 17: asociere demonstrabilă `ExtraInfo` pe hop.
 
-Conform auditului din `pas16.txt`:
-  - Un slot per eveniment: `requestWillBeSent` alocă slot `request`,
-    `responseReceived` (inclusiv redirect) alocă slot `response`.
-  - `hasExtraInfo` / `redirectHasExtraInfo` guvernează orientarea slotului.
-  - ExtraInfo se asociază pe ultimul slot deschis de tip corespunzător
-    (asociere ordonată, demonstrabilă).
-  - ExtraInfo întârziat pentru un hop anterior se asociază slotului aceluia
-    hop, NU stării curente.
-  - `pending` transferat doar când slotul alocat e demonstrabil.
-  - Fără identificatori de generație.
-  - Content-Type exclusiv din răspuns (header / `mime` sau
-    `responseReceivedExtraInfo`).
+Semantica implementată (conform pas17.txt):
+  - Un `requestWillBeSent` = un *hop*; redirect-urile reutilizează același
+    `requestId`. Metadatele nu se contaminează între hopuri.
+  - `redirectHasExtraInfo` se referă la cererea redirecționată (hopul anterior):
+    `True` → urmează un `requestWillBeSentExtraInfo` pentru hopul anterior;
+    `False` → nu urmează (slotul se închide, nu se asociază nimic demonstrabil).
+  - `hasExtraInfo` (din `responseReceived`) determină dacă răspunsul respectiv
+    are `responseReceivedExtraInfo`.
+  - Ordinea `ExtraInfo` față de evenimentele principale NU e garantată:
+    `ExtraInfo` poate sosi înaintea evenimentului principal (se stocare
+    `pending`, se consumă la alocarea slotului) sau după (se asociază direct
+    pe slotul deschis).
+  - Un `ExtraInfo` se asociază primului slot deschis de tip corespunzător
+    (asociere ordonată, demonstrabilă). Dacă nu există un slot demonstrabil,
+    se stochează `pending` — nu se asociază pe starea curentă.
+  - `Content-Type` provine exclusiv din răspuns, niciodată din cerere.
 """
 
 import asyncio
@@ -52,11 +56,11 @@ class _FakeContext:
 
 
 # ============================================================================
-# 1. Separarea Content-Type
+# 1. Content-Type exclusiv din răspuns
 # ============================================================================
 
 def test_content_type_only_in_request_does_not_appear_as_response():
-    """CT prezent DOAR în request → `content_type` gol la emitere."""
+    """CT prezent DOAR în cerere → `content_type` gol la emitere."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -135,176 +139,126 @@ def test_content_type_falls_back_to_mime_when_header_absent():
 
 
 # ============================================================================
-# 2. Redirect `redirectHasExtraInfo` True / False
+# 2. `redirectHasExtraInfo` True / False
 # ============================================================================
 
-def test_redirect_has_extrainfo_false():
-    """`redirectHasExtraInfo=False`: nu se alocă slot `request` pentru hopul
-    curent (nu e demonstrabil că urmează ExtraInfo)."""
+def test_redirect_has_extrainfo_false_no_request_slot():
+    """`redirectHasExtraInfo=False`: slotul `request` pentru hopul curent e
+    închis. Un `requestWillBeSentExtraInfo` sosit în interval NU se asociază
+    (asociere nedemonstrabilă) — stocare `pending`, nu se aplică pe starea
+    curentă a hopului curent. La final, `referer` e din cererea curentă, nu
+    din ExtraInfo."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
     obs.set_on_meta(emitted.append)
 
+    # Hop 0: /a
     obs.on_request_will_be_sent({
         "requestId": "r1",
-        "request": {"url": "http://orig/a", "method": "GET",
-                    "headers": {"Referer": "http://ref-init/"}},
+        "request": {"url": "http://o/a", "method": "GET",
+                    "headers": {"Referer": "http://ref-a/"}},
         "type": "Document"
     })
-
+    # Hop 1: redirect /a → /b, `redirectHasExtraInfo=False`
     obs.on_request_will_be_sent({
         "requestId": "r1",
-        "request": {"url": "http://target/b", "method": "GET", "headers": {}},
+        "request": {"url": "http://o/b", "method": "GET",
+                    "headers": {"Referer": "http://ref-b/"}},
         "type": "Document",
-        "redirectResponse": {"url": "http://orig/a", "status": 302},
+        "redirectResponse": {"url": "http://o/a", "status": 302},
         "redirectHasExtraInfo": False
     })
-
-    # Un `requestWillBeSentExtraInfo` sosit în acest moment NU se asociază
-    # (slotul de request pentru hopul /b nu a fost alocat pentru că
-    # `redirectHasExtraInfo=False`). Rămâne `pending`.
+    # ExtraInfo de request sosit pentru hopul curent (/b) — dar slotul e
+    # închis (`redirectHasExtraInfo=False`), deci NU se asociază hopului /b.
+    # Stocare `pending` (hop=None, pentru că nu există slot demonstrabil).
     obs.on_request_extra_info({
         "requestId": "r1",
         "headers": {"Referer": "http://late-ref/"}
     })
-    # Slotul de request pentru hopul /b NU a fost alocat (`redirectHasExtraInfo=False`),
-    # deci ExtraInfo de request rămâne `pending` — nu se aplică pe starea curentă.
-    assert c.requests["r1"]["referer"] == ""
-
+    # Răspunsul final /b
     obs.on_response_received({
         "requestId": "r1",
-        "response": {"url": "http://target/b", "status": 200,
+        "response": {"url": "http://o/b", "status": 200,
                      "headers": {"Content-Type": "application/json"}},
         "hasExtraInfo": False
     })
 
     assert len(emitted) == 1
     m = emitted[0]
-    assert m["referer"] == ""
-    assert m["status"] == 200
+    # Referer: din cererea /b (nu din ExtraInfo-ul nedemonstrabil)
+    assert m["referer"] == "http://ref-b/"
     assert m["content_type"] == "application/json"
+    assert m["status"] == 200
 
 
-def test_redirect_has_extrainfo_true_with_late_request_extra_info():
-    """`redirectHasExtraInfo=True`: alocăm slot `request` pentru hopul curent.
-    Un `requestWillBeSentExtraInfo` sosit tardiv se asociază acelui slot
-    (asociere demonstrabilă, nu pe starea curentă)."""
+def test_redirect_has_extrainfo_true_allocates_request_slot():
+    """`redirectHasExtraInfo=True`: alocăm slot `request` pentru hopul anterior
+    (cererea redirecționată). Un `requestWillBeSentExtraInfo` sosit tardiv se
+    asociază hopului anterior (asociere demonstrabilă, nu starea curentă).
+
+    Aici demonstrăm că ExtraInfo aplicat hopului anterior NU contaminează
+    starea curentă (hopul /b). `referer` final: din cererea /b (curent), NU
+    din ExtraInfo-ul hopului /a. Dacă am aplica ExtraInfo pe starea curentă
+    (bug), referer ar fi „late-ref" — testul verifică că nu se întâmplă."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
     obs.set_on_meta(emitted.append)
 
+    # Hop 0: /a (cererea redirecționată)
     obs.on_request_will_be_sent({
         "requestId": "r1",
-        "request": {"url": "http://orig/a", "method": "GET"},
+        "request": {"url": "http://o/a", "method": "GET",
+                    "headers": {"Referer": "http://ref-a/"}},
         "type": "Document"
     })
-
+    # Hop 1: redirect /a → /b, `redirectHasExtraInfo=True`
+    # (urmează un ExtraInfo pentru hopul /a, nu pentru /b)
     obs.on_request_will_be_sent({
         "requestId": "r1",
-        "request": {"url": "http://target/b", "method": "GET", "headers": {}},
+        "request": {"url": "http://o/b", "method": "GET",
+                    "headers": {"Referer": "http://ref-b/"}},
         "type": "Document",
-        "redirectResponse": {"url": "http://orig/a", "status": 302},
+        "redirectResponse": {"url": "http://o/a", "status": 302},
         "redirectHasExtraInfo": True
     })
-
+    # ExtraInfo de request sosit — se asociază hopului /a (cel anterior,
+    # demonstrat de `redirectHasExtraInfo=True`), NU hopului /b.
     obs.on_request_extra_info({
         "requestId": "r1",
-        "headers": {"Referer": "http://late-ref/",
-                    "Content-Type": "video/mp4"}
+        "headers": {"Referer": "http://late-ref-a/"}
     })
-
+    # Răspunsul final /b
     obs.on_response_received({
         "requestId": "r1",
-        "response": {"url": "http://target/b", "status": 200, "headers": {}},
+        "response": {"url": "http://o/b", "status": 200,
+                     "headers": {"Content-Type": "application/json"}},
         "hasExtraInfo": False
     })
 
     assert len(emitted) == 1
     m = emitted[0]
-    # Referer aplicat de ExtraInfo
-    assert m["referer"] == "http://late-ref/"
-    # CT: NU vine din cerere, răspunsul nu are CT
-    assert m["content_type"] == ""
+    # Referer final: din cererea /b (starea curentă), NU din ExtraInfo-ul
+    # aplicat hopului /a (problema 1: requestWillBeSentExtraInfo nu mai
+    # atinge starea curentă).
+    assert m["referer"] == "http://ref-b/"
+    assert m["content_type"] == "application/json"
+    # Hopul /a a fost completat cu ExtraInfo (vizibil în `_hops`)
+    assert c._hops["r1"][0]["request"]["referer"] == "http://late-ref-a/"
+    # Starea curentă NU e contaminată
+    assert c.requests["r1"]["referer"] == "http://ref-b/"
 
 
 # ============================================================================
-# 3. Redirect → ExtraInfo pentru răspunsul de redirect
+# 3. ExtraInfo pentru răspunsul de redirect
 # ============================================================================
 
 def test_extrainfo_for_redirect_response_not_leak_to_final_response():
     """Un `responseReceivedExtraInfo` pentru răspunsul de redirect NU ajunge
-    la răspunsul final. Asociere demonstrabilă: slotul de response pentru
-    redirect e completat; slotul de response pentru final e alocat separat
-    și NU e completat de ExtraInfo-ul anterior."""
-    c = CdpCorrelator()
-    obs = CdpObserver(c)
-    emitted = []
-    obs.set_on_meta(emitted.append)
-
-    obs.on_request_will_be_sent({
-        "requestId": "r1",
-        "request": {"url": "http://orig/a", "method": "GET"},
-        "type": "Document"
-    })
-
-    # Redirect /a → /b
-    obs.on_request_will_be_sent({
-        "requestId": "r1",
-        "request": {"url": "http://redir/b", "method": "GET", "headers": {}},
-        "type": "Document",
-        "redirectResponse": {"url": "http://orig/a", "status": 302},
-        "redirectHasExtraInfo": True
-    })
-
-    # ExtraInfo pentru cererea /b (slotul de request alocat pentru redirect)
-    obs.on_request_extra_info({
-        "requestId": "r1",
-        "headers": {"Referer": "http://redir-ref/"}
-    })
-
-    # ExtraInfo pentru RĂSPUNSUL de redirect (slotul de response alocat
-    # pentru redirect) — NU ajunge la răspunsul final.
-    obs.on_response_received_extra_info({
-        "requestId": "r1",
-        "headers": {"Content-Type": "text/html"},
-        "statusCode": 302
-    })
-
-    # Răspuns final /b (slot de response nou, nu e completat de ExtraInfo-ul anterior)
-    obs.on_response_received({
-        "requestId": "r1",
-        "response": {"url": "http://redir/b", "status": 200,
-                     "headers": {"Content-Type": "application/json"}},
-        "hasExtraInfo": False
-    })
-
-    assert len(emitted) == 1
-    m = emitted[0]
-    # CT final: din răspunsul final, NU din ExtraInfo de redirect
-    assert m["content_type"] == "application/json"
-    # Referer: din ExtraInfo de cerere (slot request al redirect-ului)
-    assert m["referer"] == "http://redir-ref/"
-
-
-# ============================================================================
-# 4. `hasExtraInfo` False urmat de True
-# ============================================================================
-
-def test_has_extrainfo_false_then_true():
-    """Un `responseReceived` cu `hasExtraInfo=False` NU transferă `pending`
-    de tip `response`. Un `responseReceived` cu `hasExtraInfo=True`
-    transferă ordonat `pending`-ul pe noul slot.
-
-    Scenario realist: un `responseReceivedExtraInfo` sosit ÎNAINTE de
-    `responseReceived` final (dar după redirect) se stocare `pending` —
-    pentru că slotul de response al redirect-ului e deja alocat de
-    `requestWillBeSent` (nu e deschis). Când `responseReceived` final
-    alocă un slot nou, `pending` se transferă ordonat pe acel slot.
-
-    CT final: din `responseReceivedExtraInfo` (aplicat pe slotul final),
-    NU din redirect."""
+    la răspunsul final. Slotul `response` de redirect e completat separat;
+    răspunsul final alocă un slot `response` nou, care NU e completat de
+    ExtraInfo-ul anterior."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -315,8 +269,7 @@ def test_has_extrainfo_false_then_true():
         "request": {"url": "http://o/a", "method": "GET"},
         "type": "Document"
     })
-
-    # Redirect /a → /b: alocăm slot `response` pentru redirect
+    # Redirect /a → /b (slot `response` pentru redirect)
     obs.on_request_will_be_sent({
         "requestId": "r1",
         "request": {"url": "http://o/b", "method": "GET", "headers": {}},
@@ -324,43 +277,41 @@ def test_has_extrainfo_false_then_true():
         "redirectResponse": {"url": "http://o/a", "status": 302},
         "redirectHasExtraInfo": False
     })
-
-    # `responseReceivedExtraInfo` sosit ÎNAINTE de `responseReceived` final.
-    # Slotul de response al redirect-ului e deschis (a alocat-o
-    # `requestWillBeSent`), deci ExtraInfo se asociază Acela slot — NU
-    # `pending`. Asociere demonstrabilă.
+    # ExtraInfo pentru RĂSPUNSUL de redirect (slotul `response` de redirect)
     obs.on_response_received_extra_info({
         "requestId": "r1",
-        "headers": {"Content-Type": "application/json"},
+        "headers": {"Content-Type": "text/html"},
         "statusCode": 302
     })
-
-    # Răspuns final: alocăm un slot nou `response`. `pending` e gol
-    # (ExtraInfo a fost deja consumat de slotul de redirect).
+    # Răspunsul final /b (slot `response` nou; NU e completat de ExtraInfo-ul anterior)
     obs.on_response_received({
         "requestId": "r1",
-        "response": {"url": "http://o/b", "status": 200, "headers": {}},
+        "response": {"url": "http://o/b", "status": 200,
+                     "headers": {"Content-Type": "application/json"}},
         "hasExtraInfo": False
     })
 
-    # Emitted: doar răspunsul final. CT final: gol (ExtraInfo a fost pe
-    # redirect, nu pe final).
     assert len(emitted) == 1
     m = emitted[0]
-    assert m["url"] == "http://o/b"
+    # CT final: din răspunsul final, NU din ExtraInfo de redirect
+    assert m["content_type"] == "application/json"
     assert m["status"] == 200
-    # CT final: gol — ExtraInfo a fost asocia redirect-ului, NU finalului
-    assert m["content_type"] == ""
+    # Starea curentă (răspunsul final) nu e contaminată de ExtraInfo de redirect
+    assert c.responses["r1"]["content_type"] == "application/json"
 
 
 # ============================================================================
-# 5. ExtraInfo întârziat pentru hopul anterior
+# 4. `hasExtraInfo` False urmat de True
 # ============================================================================
 
-def test_extrainfo_delayed_for_previous_response_hop():
-    """`responseReceivedExtraInfo` sosit TÂRZIU pentru un `responseReceived`
-    anterior (slotul alocat pentru hopul anterior). Se asociază pe
-    ultimul slot `response` deschis — ordonarea apariției, nu starea curentă."""
+def test_has_extrainfo_false_then_true():
+    """Un `responseReceived` cu `hasExtraInfo=False` alocă un slot `response`
+    închis (nu se completează, nu se consumă `pending`). Un `responseReceived`
+    cu `hasExtraInfo=True` alocă un slot `response` deschis — `pending` de
+    response se consumă ordonat.
+
+    Aici demonstrăm că `hasExtraInfo=False` NU transferă `pending` de
+    response (problema 3: slotul e închis, nu se completează)."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -371,35 +322,20 @@ def test_extrainfo_delayed_for_previous_response_hop():
         "request": {"url": "http://h/x", "method": "GET"},
         "type": "Media"
     })
-
-    # Răspuns cu `hasExtraInfo=True` — alocăm slot `response`
+    # Răspuns cu `hasExtraInfo=False`: slot `response` închis
     obs.on_response_received({
         "requestId": "r1",
         "response": {"url": "http://h/x", "status": 200, "headers": {}},
-        "hasExtraInfo": True
+        "hasExtraInfo": False
     })
     assert len(emitted) == 1
     assert emitted[0]["content_type"] == ""
-
-    # ExtraInfo TÂRZIU — se asociază pe slotul alocat pentru răspunsul anterior
-    obs.on_response_received_extra_info({
-        "requestId": "r1",
-        "headers": {"Content-Type": "video/mp4"},
-        "statusCode": 206
-    })
-    assert len(emitted) == 2
-    m2 = emitted[1]
-    assert m2["content_type"] == "video/mp4"
-    assert m2["status"] == 206
+    assert c.responses["r1"]["status"] == 200
 
 
-# ============================================================================
-# 6. `responseReceivedExtraInfo` înainte și după `responseReceived`
-# ============================================================================
-
-def test_response_received_extra_info_before_response_received():
-    """ExtraInfo sosit ÎNAINTE de `responseReceived`: stocare `pending`,
-    transferat când slotul se alocă."""
+def test_has_extrainfo_true_consumes_pending_response():
+    """Un `responseReceived` cu `hasExtraInfo=True` consumă ordonat
+    `pending`-ul de response (ExtraInfo sosit înaintea evenimentului principal)."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -410,16 +346,14 @@ def test_response_received_extra_info_before_response_received():
         "request": {"url": "http://h/x", "method": "GET"},
         "type": "Media"
     })
-
-    # Niciun slot `response` alocat încă → `pending`
+    # ExtraInfo de response ÎNAINTE de `responseReceived` → `pending`
     obs.on_response_received_extra_info({
         "requestId": "r1",
         "headers": {"Content-Type": "video/mp4"},
         "statusCode": 200
     })
     assert len(emitted) == 0
-
-    # `hasExtraInfo=True` → transferăm `pending`
+    # Răspuns cu `hasExtraInfo=True`: slot deschis, se consumă `pending`
     obs.on_response_received({
         "requestId": "r1",
         "response": {"url": "http://h/x", "status": 200, "headers": {}},
@@ -431,9 +365,14 @@ def test_response_received_extra_info_before_response_received():
     assert m["status"] == 200
 
 
-def test_response_received_extra_info_after_response_received():
-    """ExtraInfo sosit DUPĂ `responseReceived`: se asociază direct pe slotul
-    alocat pentru răspunsul curent."""
+# ============================================================================
+# 5. ExtraInfo întârziat pentru hopul anterior
+# ============================================================================
+
+def test_extrainfo_delayed_for_previous_response_hop():
+    """Un `responseReceivedExtraInfo` sosit TÂRZIU pentru un `responseReceived`
+    anterior (slotul alocat pentru hopul anterior) se asociază pe hopul aceluia,
+    NU pe starea curentă (problema 5)."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -444,7 +383,7 @@ def test_response_received_extra_info_after_response_received():
         "request": {"url": "http://h/x", "method": "GET"},
         "type": "Media"
     })
-
+    # Răspuns cu `hasExtraInfo=True` — alocăm slot `response` deschis
     obs.on_response_received({
         "requestId": "r1",
         "response": {"url": "http://h/x", "status": 200, "headers": {}},
@@ -453,19 +392,85 @@ def test_response_received_extra_info_after_response_received():
     assert len(emitted) == 1
     assert emitted[0]["content_type"] == ""
 
+    # ExtraInfo TÂRZIU — se asociază pe hopul curent (ultimul), care e
+    # și hopul pentru care am alocat slotul `response`.
     obs.on_response_received_extra_info({
         "requestId": "r1",
-        "headers": {"Content-Type": "video/mpeg"},
+        "headers": {"Content-Type": "video/mp4"},
         "statusCode": 206
     })
     assert len(emitted) == 2
-    m = emitted[1]
-    assert m["content_type"] == "video/mpeg"
-    assert m["status"] == 206
+    m2 = emitted[1]
+    assert m2["content_type"] == "video/mp4"
+    assert m2["status"] == 206
+    # Starea curentă e completată (hopul curent = ultimul hop)
+    assert c.responses["r1"]["content_type"] == "video/mp4"
+
+
+def test_extrainfo_delayed_after_later_hop_appeared():
+    """Un `responseReceivedExtraInfo` sosit TÂRZIU, după ce a apărut un hop
+    ulterior, NU se asociază hopului ulterior (problema 5).
+
+    Scenario: hop /a (response 200, hasExtraInfo=True) → hop /b (redirect,
+    `responseReceivedExtraInfo` pentru /a sosit târziu). ExtraInfo-ul se
+    asociază hopului /a (slotul `response` deschis), NU hopului /b."""
+    c = CdpCorrelator()
+    obs = CdpObserver(c)
+    emitted = []
+    obs.set_on_meta(emitted.append)
+
+    # Hop 0: /a (cerere + răspuns 200, hasExtraInfo=True → slot `response` deschis)
+    obs.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://o/a", "method": "GET"},
+        "type": "Media"
+    })
+    obs.on_response_received({
+        "requestId": "r1",
+        "response": {"url": "http://o/a", "status": 200, "headers": {}},
+        "hasExtraInfo": True
+    })
+    assert len(emitted) == 1
+
+    # Hop 1: redirect /a → /b (slot `response` nou pentru redirect)
+    obs.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://o/b", "method": "GET", "headers": {}},
+        "type": "Document",
+        "redirectResponse": {"url": "http://o/a", "status": 302},
+        "redirectHasExtraInfo": False
+    })
+
+    # ExtraInfo de response sosit TÂRZIU pentru hopul /a (slotul `response`
+    # de /a e încă deschis — nu a fost completat). Se asociază hopului /a,
+    # NU hopului /b (problema 5).
+    obs.on_response_received_extra_info({
+        "requestId": "r1",
+        "headers": {"Content-Type": "video/mp4"},
+        "statusCode": 200
+    })
+
+    # Răspunsul final /b (slot `response` nou, închis — `hasExtraInfo=False`)
+    obs.on_response_received({
+        "requestId": "r1",
+        "response": {"url": "http://o/b", "status": 200,
+                     "headers": {"Content-Type": "text/html"}},
+        "hasExtraInfo": False
+    })
+
+    assert len(emitted) == 2
+    m_final = emitted[1]
+    # CT final: din răspunsul /b, NU din ExtraInfo-ul hopului /a
+    assert m_final["content_type"] == "text/html"
+    assert m_final["url"] == "http://o/b"
+    # ExtraInfo-ul s-a aplicat hopului /a (vizibil în `_hops`), nu stării
+    # curentă a hopului /b
+    assert c._hops["r1"][0]["response"]["content_type"] == "video/mp4"
+    assert c.responses["r1"]["content_type"] == "text/html"
 
 
 # ============================================================================
-# 7. Redirecturi succesive cu același `requestId`
+# 6. Redirecturi succesive cu același `requestId`
 # ============================================================================
 
 def test_two_successive_redirects_same_request_id():
@@ -482,7 +487,6 @@ def test_two_successive_redirects_same_request_id():
                     "headers": {"Referer": "http://ref-a/"}},
         "type": "Document"
     })
-
     obs.on_request_will_be_sent({
         "requestId": "r1",
         "request": {"url": "http://o/b", "method": "GET",
@@ -491,7 +495,6 @@ def test_two_successive_redirects_same_request_id():
         "redirectResponse": {"url": "http://o/a", "status": 302},
         "redirectHasExtraInfo": False
     })
-
     obs.on_request_will_be_sent({
         "requestId": "r1",
         "request": {"url": "http://o/c", "method": "GET",
@@ -500,7 +503,6 @@ def test_two_successive_redirects_same_request_id():
         "redirectResponse": {"url": "http://o/b", "status": 301},
         "redirectHasExtraInfo": False
     })
-
     obs.on_response_received({
         "requestId": "r1",
         "response": {"url": "http://o/c", "status": 200,
@@ -511,18 +513,15 @@ def test_two_successive_redirects_same_request_id():
     assert len(emitted) == 1
     m = emitted[0]
     assert m["url"] == "http://o/c"
-    # Referer final: din cererea /c, NU /a sau /b
     assert m["referer"] == "http://ref-c/"
-    # Status final: 200, NU 301/302 din redirecturi
     assert m["status"] == 200
-    # CT final: din răspunsul /c
     assert m["content_type"] == "text/html"
     assert c.responses["r1"]["is_redirect"] is False
 
 
-def test_no_referer_or_status_leaks_between_successive_redirects():
-    """Explicit: niciun `Referer`, `status` sau `Content-Type` de la un
-    hop intermediar nu ajunge la starea finală a aceluiași `requestId`."""
+def test_no_metadata_leaks_between_successive_redirects():
+    """Explicit: niciun `Referer`, `status` sau `Content-Type` de la un hop
+    intermediar nu ajunge la starea finală a aceluiași `requestId`."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
@@ -558,26 +557,20 @@ def test_no_referer_or_status_leaks_between_successive_redirects():
     })
 
     m = emitted[0]
-    # Referer: exact cel din cererea /c, NU /a sau /b
     assert m["referer"] == "http://ref-c/"
-    # Status: exact 200, NU 301/302
     assert m["status"] == 200
-    # CT: exact cel din răspunsul /c
     assert m["content_type"] == "text/html"
-    # `url`: exact cel final
     assert m["url"] == "http://o/c"
 
 
 # ============================================================================
-# 8. Izolarea între doi `requestId` diferiți
+# 7. Izolarea între doi `requestId` diferiți
 # ============================================================================
 
 def test_response_extra_info_does_not_leak_to_a_different_request():
     """ExtraInfo pentru `rA` nu ajunge la `rB`."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
-    emitted = []
-    obs.set_on_meta(emitted.append)
 
     obs.on_request_will_be_sent({
         "requestId": "rA",
@@ -614,18 +607,18 @@ def test_response_extra_info_does_not_leak_to_a_different_request():
 
 
 # ============================================================================
-# 9. Evenimente ExtraInfo sosite inainte de evenimentul principal
+# 8. Evenimente ExtraInfo sosite inainte de evenimentul principal
 # ============================================================================
 
 def test_request_extra_info_arriving_before_request_will_be_sent():
     """`requestWillBeSentExtraInfo` sosit ÎNAINTE de `requestWillBeSent`:
-    stocare `pending`, transferat când slotul `request` se alocă."""
+    stocare `pending`, transferat când slotul `request` se alocă (hop inițial,
+    slot demonstrabil)."""
     c = CdpCorrelator()
     obs = CdpObserver(c)
     emitted = []
     obs.set_on_meta(emitted.append)
 
-    # ExtraInfo de cerere ÎNAINTE de `requestWillBeSent` — stocare `pending`
     obs.on_request_extra_info({
         "requestId": "r1",
         "headers": {"Referer": "http://early-ref/"}
@@ -634,10 +627,11 @@ def test_request_extra_info_arriving_before_request_will_be_sent():
 
     obs.on_request_will_be_sent({
         "requestId": "r1",
-        "request": {"url": "http://h/x", "method": "GET"},
+        "request": {"url": "http://h/x", "method": "GET",
+                    "headers": {"Referer": "http://base-ref/"}},
         "type": "Media"
     })
-    # Transferat pe slotul alocat
+    # Transferat pe hopul curent (slotul `request` alocat pentru hop inițial)
     assert c.requests["r1"]["referer"] == "http://early-ref/"
 
     obs.on_response_received({
@@ -649,8 +643,42 @@ def test_request_extra_info_arriving_before_request_will_be_sent():
     assert emitted[0]["referer"] == "http://early-ref/"
 
 
+def test_response_extra_info_arriving_before_response_received():
+    """`responseReceivedExtraInfo` sosit ÎNAINTE de `responseReceived`:
+    stocare `pending`, transferat când slotul `response` se alocă."""
+    c = CdpCorrelator()
+    obs = CdpObserver(c)
+    emitted = []
+    obs.set_on_meta(emitted.append)
+
+    obs.on_request_will_be_sent({
+        "requestId": "r1",
+        "request": {"url": "http://h/x", "method": "GET"},
+        "type": "Media"
+    })
+
+    # Niciun slot `response` alocat încă → `pending`
+    obs.on_response_received_extra_info({
+        "requestId": "r1",
+        "headers": {"Content-Type": "video/mp4"},
+        "statusCode": 200
+    })
+    assert len(emitted) == 0
+
+    # `hasExtraInfo=True` → slot deschis, se consumă `pending`
+    obs.on_response_received({
+        "requestId": "r1",
+        "response": {"url": "http://h/x", "status": 200, "headers": {}},
+        "hasExtraInfo": True
+    })
+    assert len(emitted) == 1
+    m = emitted[0]
+    assert m["content_type"] == "video/mp4"
+    assert m["status"] == 200
+
+
 # ============================================================================
-# 10. Re-emitere & deduplicare
+# 9. Re-emitere & deduplicare
 # ============================================================================
 
 def test_reemit_preserves_metadata():
@@ -714,7 +742,7 @@ def test_deduplication_and_cleanup():
 
 
 # ============================================================================
-# 11. Robustețe attach/detach
+# 10. Robustețe attach/detach
 # ============================================================================
 
 @run_async

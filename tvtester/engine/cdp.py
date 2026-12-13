@@ -1,4 +1,10 @@
-"""Observare CDP a traficului de pe pagina Chrome existentă."""
+"""Observare CDP a traficului de pe pagina Chrome existentă.
+
+Asocierea demonstrabilă `ExtraInfo` (pas 17): fiecare `requestWillBeSent` e un
+*hop* (redirect-urile reutilizează același `requestId`), iar evenimentele
+`requestWillBeSentExtraInfo` / `responseReceivedExtraInfo` se asociază exact hopului
+de unde apar, pe ordinea apariției — fără identificatori de generație inventați.
+"""
 
 from __future__ import annotations
 from typing import Any, Callable
@@ -16,31 +22,143 @@ def _initiator_url_as_string(raw: Any) -> str:
     return _clean(str(raw)) if isinstance(raw, str) else ""
 
 class CdpCorrelator:
+    """Corelează evenimentele CDP în hopuri per `requestId` și aplică `ExtraInfo`
+    demonstrabil.
+
+    Semantica CDP respectată:
+      - Un `requestWillBeSent` = un *hop*; redirect-urile reutilizează același
+        `requestId`, deci fiecare eveniment e un hop separat, ordonat după apariție.
+      - `redirectHasExtraInfo` se referă la CEREA redirecționată (hopul anterior):
+        `True` → urmează un `requestWillBeSentExtraInfo` pentru hopul anterior;
+        `False` → nu urmează (slotul se închide).
+      - `hasExtraInfo` (din `responseReceived`) determină dacă RĂSPUNSUL respectiv
+        are `responseReceivedExtraInfo`.
+      - Ordinea `ExtraInfo` față de evenimentele principale NU e garantată: un
+        ExtraInfo poate sosi înaintea sau după evenimentul pe care îl completează.
+      - Fiecare `requestWillBeSent` alocă un slot `request` (hopul curent); un
+        redirect alocă și un slot `response` pentru răspunsul de redirect. Un slot
+        e completabil doar cât timp `event is None` și nu e `closed`.
+      - Un ExtraInfo se asociază primului slot deschis de tip corespunzător
+        (asociere ordonată, demonstrabilă). Dacă nu există un slot demonstrabil,
+        se stochează `pending` (cu hopul la care ar fi fost demonstrabil) și se
+        consumă doar când un hop nou alocă un slot pentru care există o explicație
+        demonstrabilă — niciodată „pe starea curentă" fără asociere sigură.
+      - `Content-Type` provine exclusiv din răspuns (header / `mime` /
+        `responseReceivedExtraInfo`), niciodată din cerere.
+    """
+
     def __init__(self, max_requests: int = 500) -> None:
         self.max_requests = max_requests
         self.requests: dict[str, dict[str, Any]] = {}
         self.responses: dict[str, dict[str, Any]] = {}
         self._frames: dict[str, str] = {}
-        # Sloturi de asociere ExtraInfo, per `requestId`. Un `requestId` e
-        # reutilizat de fiecare redirect, de aceea folosim o listă de sloturi
-        # în ordinea evenimentelor. Fiecare `requestWillBeSent` alocă un slot
-        # `request`, fiecare `responseReceived` alocă un slot `response`. Un
-        # slot e dict `{"kind": "request"|"response", "event": dict|None}`
-        # — `event` e `None` cât timp slotul e „deschis" (aștept ExtraInfo).
-        # `kind` guvernează ce fel de ExtraInfo poate completa slotul:
-        #  - un slot `request` poate fi completat doar de `requestWillBeSentExtraInfo`;
-        #  - un slot `response` poate fi completat doar de `responseReceivedExtraInfo`.
-        # Nu inventăm identificatori de generație: ordinea apariției + `kind`
-        # sunt singurele probe de asociere disponibile.
+        # Un hop = starea unui `requestWillBeSent` (sau a unui redirect).
+        # `self.requests` / `self.responses` = starea curentă (ultimul hop);
+        # `self._hops` = toți hopurile, ordonați după apariție (index în listă).
+        # Fiecare hop: {"request": dict, "response": dict} — `request` și
+        # `response` sunt copii izolate, deci ExtraInfo nu contaminează starea
+        # curentă dacă aparține unui hop anterior.
+        self._hops: dict[str, list[dict[str, Any]]] = {}
+        # Sloturi deschise per `requestId`, în ordinea apariției:
+        #   {"kind": "request"|"response", "hop": int, "event": dict|None, "closed": bool}
+        # `hop` indică hopul (index în `self._hops[rid]`) la care slotul e asociat.
+        # Un slot e completabil doar cât timp `event is None` și `not closed`.
         self._slots: dict[str, list[dict[str, Any]]] = {}
-        # Eventuri ExtraInfo stocate în avans, pentru un hop care nu a apărut
-        # încă. `pending` e o listă de `{"kind": ..., "event": ...}`; la
-        # alocarea unui slot nou de tip corespunzător, le transferăm ordonat.
+        # ExtraInfo stocat în avans pentru un hop/slot care nu a fost demonstrat încă.
+        # `{"kind": ..., "hop": int, "event": ...}` — `hop` e hopul curent la care
+        # ar fi fost demonstrabil (sau hopul inițial `0` dacă nu există hopuri încă).
+        # La alocarea unui slot corespunzător, `pending`-ul se consumă ordonat.
         self._pending_extra: dict[str, list[dict[str, Any]]] = {}
 
+    # ---------------------------------------------------------------- helpers
+
+    def _sync_current_state(self, rid: str) -> None:
+        """Sincronizează starea curentă cu hopul curent.
+
+        Hopul curent (ultimul din `self._hops[rid]`) conține toate ExtraInfo-urile
+        aplicate hopului curent. Le copiem pe starea curentă, ca `build_meta`
+        (care citește starea curentă) să le vadă. Hopurile anterioare nu se ating.
+        """
+        hops = self._hops.get(rid, [])
+        if not hops: return
+        cur = hops[-1]
+        self.requests[rid] = dict(cur["request"])
+        self.responses[rid] = dict(cur["response"])
+
+    def _first_open_slot(self, rid: str, kind: str) -> dict[str, Any] | None:
+        """Primul slot de tip `kind` încă deschis (`event is None`, `not closed`),
+        ordonat după apariție. Asociere demonstrabilă."""
+        for s in self._slots.get(rid, []):
+            if s["kind"] == kind and s["event"] is None and not s["closed"]:
+                return s
+        return None
+
+    def _apply_request_extra(self, rid: str, hop: int, event: dict[str, Any]) -> None:
+        """Completează hopul `hop` cu un `requestWillBeSentExtraInfo`.
+
+        Se aplică pe starea aceluia hop (nu pe starea curentă), cu fallback la
+        hopul curent dacă `hop` e în afara domeniului. Nu salvăm `Content-Type`
+        din cerere: nu e dovadă a tipului de media servit de server.
+        """
+        hops = self._hops.get(rid, [])
+        if not hops: return
+        target = hops[hop] if 0 <= hop < len(hops) else hops[-1]
+        h = event.get("headers") or {}
+        ref = _clean(_header_ci(h, "referer"))
+        if ref: target["request"]["referer"] = ref
+
+    def _apply_response_extra_fields(self, rid: str, hop: int, event: dict[str, Any]) -> None:
+        """Completează răspunsul hopului `hop` cu un `responseReceivedExtraInfo`.
+
+        Se scrie pe starea aceluia hop (nu pe starea curentă); dacă hopul e
+        `is_redirect`, `build_meta` nu-l emite ca candidat, deci nu e vizibil.
+        """
+        hops = self._hops.get(rid, [])
+        if not hops: return
+        target = hops[hop] if 0 <= hop < len(hops) else hops[-1]
+        resp = target["response"]
+        h = event.get("headers") or {}
+        ct = _clean(_header_ci(h, "content-type"))
+        if ct: resp["content_type"] = ct
+        s = event.get("statusCode")
+        if s: resp["status"] = int(s)
+
+    def _pending_for_kind(self, rid: str, kind: str) -> list[dict[str, Any]]:
+        return [p for p in self._pending_extra.get(rid, []) if p.get("kind") == kind]
+
+    def _consume_pending(self, rid: str, kind: str, target_hop: int) -> None:
+        """Consumă ordonat `pending`-ul de tip `kind` pentru hopul `target_hop`.
+
+        Un eveniment `pending` se aplică doar dacă e pentru hopul curent
+        (`p["hop"] == target_hop`); altfel rămâne `pending` (se va consuma la
+        următorul hop corespunzător). Restul (tipuri diferite / alte hopuri)
+        se păstrează în `pending`.
+        """
+        pend = self._pending_extra.get(rid, [])
+        if not pend: return
+        remaining: list[dict[str, Any]] = []
+        consumed = 0
+        for p in pend:
+            if p.get("kind") == kind and p.get("hop") == target_hop:
+                self._consume_one(rid, kind, target_hop, p["event"])
+                consumed += 1
+            else:
+                remaining.append(p)
+        if consumed:
+            self._pending_extra[rid] = remaining
+        # `consumed == 0` → nu s-a consumat nimic; rămâne unchanged.
+
+    def _consume_one(self, rid: str, kind: str, target_hop: int, event: dict[str, Any]) -> None:
+        if kind == "request":
+            self._apply_request_extra(rid, target_hop, event)
+        else:
+            self._apply_response_extra_fields(rid, target_hop, event)
+
+    # ---------------------------------------------------------------- events
+
     def on_request_will_be_sent(self, event: dict[str, Any]) -> None:
-        req_id = event.get("requestId", "")
-        if not req_id: return
+        rid = event.get("requestId", "")
+        if not rid: return
         request = event.get("request") or {}
         url = _clean(request.get("url") or "")
         method = _clean(request.get("method") or "GET")
@@ -50,208 +168,180 @@ class CdpCorrelator:
         resource_type = _clean(event.get("type") or "unknown")
         frame_id = event.get("frameId", "")
 
-        # Starea curentă a cererii. Redirect-urile reutilizează același `requestId`,
-        # deci nu moștenim `referer` de la starea anterioară (ar contamina).
+        redir_resp = event.get("redirectResponse")
+        is_redir = bool(redir_resp)
+        hop_index = len(self._hops.get(rid, []))
+
+        # Starea curentă a cererii. Redirect-urile reutilizează același
+        # `requestId`; NU moștenim `referer` de la hopul anterior (ar contamina).
         # `initiator_url` e o proprietate stabilă a cererii — îl păstrăm dacă
-        # eventul curent nu-l are. Nu salvăm `Content-Type` din cerere: nu e
-        # dovadă a tipului de media servit de server.
-        prev = self.requests.get(req_id)
-        self.requests[req_id] = {
-            "url": url,
-            "method": method,
-            "referer": referer,
+        # eventul curent nu-l are.
+        prev = self.requests.get(rid)
+        self.requests[rid] = {
+            "url": url, "method": method, "referer": referer,
             "initiator_url": init or (prev or {}).get("initiator_url", ""),
             "resource_type": resource_type,
         }
 
-        redir_resp = event.get("redirectResponse")
-        # Închidem sloturile `request` deschise ANTERIOARE acestui event:
-        # un nou `requestWillBeSent` înlocuiește hopul anterior, deci
-        # ExtraInfo de request care ar fi apărut în interval aparține hopului
-        # curent, nu celui anterior.
-        self._close_open_request_slots(req_id)
-
-        if redir_resp:
-            # Răspunsul de redirect: e marcat ca redirect, deci `build_meta`
-            # nu-l emite ca candidat. Alocăm un slot `response` orientat spre
-            # răspunsul de redirect — un `responseReceivedExtraInfo` pentru
-            # acest hop se va completa aici, NU la un hop ulterior.
+        # Răspunsul curent: redirect (din `redirectResponse`) sau inițial (gol).
+        if is_redir:
             redir_url = _clean(redir_resp.get("url", ""))
             redir_status = int(redir_resp.get("status") or 302)
-            self.responses[req_id] = {
+            self.responses[rid] = {
                 "url": redir_url, "status": redir_status, "content_type": "",
                 "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id),
                 "is_redirect": True
             }
-            self._allocate_slot(req_id, "response")
-            # `redirectHasExtraInfo` (când e `True`) arată că urmează un
-            # `requestWillBeSentExtraInfo` pentru cererea curentă. Alocăm un
-            # slot `request` doar când e demonstrabil (indicatorul e `True`).
-            # Când e `False`, nu alocăm: un ExtraInfo de request sosit aici
-            # NU se asociază cu hopul curent (asociere nedemonstrabilă).
-            if event.get("redirectHasExtraInfo") is True:
-                self._allocate_slot(req_id, "request")
         else:
-            # Cerere inițială: alocăm totuși un slot `request` — CDP poate
-            # emite `requestWillBeSentExtraInfo` indiferent de indicator.
-            # Asocierea se face pe ultimul slot deschis de tip `request`.
-            self._allocate_slot(req_id, "request")
+            self.responses[rid] = {
+                "url": "", "status": 0, "content_type": "",
+                "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id),
+                "is_redirect": False
+            }
 
-        # Transferăm `pending` de request pe slotul alocat (dacă există).
-        self._transfer_pending(req_id, "request")
+        # Un hop = starea izola a acestui eveniment. `request` și `response`
+        # sunt copii, deci ExtraInfo aplicat acestui hop nu atinge starea curentă
+        # a altor hopuri (problema 5: `_apply_response_extra_fields` nu mai
+        # modifică răspunsul curent).
+        hop = {
+            "request": dict(self.requests[rid]),
+            "response": dict(self.responses[rid]),
+        }
+        self._hops.setdefault(rid, []).append(hop)
+
+        # Slotul `request` pentru hopul curent: deschis doar dacă demonstrabil.
+        # Cerere inițială: CDP poate emite `requestWillBeSentExtraInfo`
+        # indiferent de indicator → slot deschis.
+        # Redirect: `redirectHasExtraInfo` se referă la hopul anterior (cererea
+        # redirecționată): `True` → urmează un ExtraInfo → slot deschis;
+        # `False`/absent → nu urmează → slot închis (problema 2, 5).
+        request_closed = is_redir and event.get("redirectHasExtraInfo") is not True
+        self._slots.setdefault(rid, []).append(
+            {"kind": "request", "hop": hop_index, "event": None, "closed": request_closed}
+        )
+        # Slotul `response` — doar pentru răspunsul de redirect (problema 3:
+        # `responseReceived` e responsabil pentru răspunsul final, nu redirect).
+        if is_redir:
+            self._slots[rid].append(
+                {"kind": "response", "hop": hop_index, "event": None, "closed": False}
+            )
+
+        # Consumăm ordonat ExtraInfo-urile `pending`:
+        #  - `request` pe hopul curent, doar dacă slotul e deschis (problema 5:
+        #    nu se aplică pe starea curentă fără asociere sigură).
+        #  - `response` pe răspunsul de redirect (slotul `response` alocat mai sus).
+        if not request_closed:
+            self._consume_pending(rid, "request", hop_index)
+        if is_redir:
+            self._consume_pending(rid, "response", hop_index)
+        # Sincronizăm starea curentă cu hopul curent: dacă am consumat
+        # `pending` de request/response pe hopul curent, starea curentă trebuie
+        # să reflecteze ExtraInfo-urile aplicate (altfel `build_meta` nu le vede).
+        self._sync_current_state(rid)
         self._evict()
 
-    def _close_open_request_slots(self, req_id: str) -> None:
-        """Marchează sloturile `request` deschise ca închise (ne-activabile).
-
-        Se cheamă la începutul unui nou `requestWillBeSent` pentru a închide
-        orice slot `request` rămas deschis de hopul anterior. Folosim un
-        marker `"_closed": True` pentru a distinge un slot „închis, dar
-        alocat" de unul „deschis, aștept ExtraInfo".
-        """
-        for s in self._slots.get(req_id, []):
-            if s.get("kind") == "request" and s.get("event") is None:
-                s["_closed"] = True
-
     def on_request_extra_info(self, event: dict[str, Any]) -> None:
-        req_id = event.get("requestId", "")
-        if not req_id: return
-        slots = self._slots.get(req_id, [])
-        # Luăm ultimul slot `request` deschis (în așteptare). Ordinea apariției
-        # — asociere demonstrabilă.
-        target = self._last_open_slot(slots, "request")
+        rid = event.get("requestId", "")
+        if not rid: return
+        target = self._first_open_slot(rid, "request")
         if target is None:
-            # Niciun slot de request alocat încă: stocare `pending` ca să se
-            # aplice când un `requestWillBeSent` va aloca slotul.
-            self._pending_extra.setdefault(req_id, []).append(
-                {"kind": "request", "event": event}
+            # Niciun slot demonstrabil deschis: stocare `pending`. `hop` e
+            # hopul curent (ultimul hop) la care ar fi fost demonstrabil —
+            # ExtraInfo care sosește `înaintea` slotului e mereu pentru hopul
+            # curent. Dacă nu există hopuri încă, hop-ul care va fi alocat
+            # e `0` (hopul inițial) — nu `None` (problema 5).
+            hops = self._hops.get(rid, [])
+            pending_hop = len(hops) - 1 if hops else 0
+            self._pending_extra.setdefault(rid, []).append(
+                {"kind": "request", "hop": pending_hop, "event": event}
             )
             return
         target["event"] = event
-        self._apply_request_extra(req_id, event)
-
-    def _allocate_slot(self, req_id: str, kind: str) -> None:
-        self._slots.setdefault(req_id, []).append({"kind": kind, "event": None})
-
-    def _last_open_slot(self, slots: list[dict[str, Any]], kind: str) -> dict[str, Any] | None:
-        """Ultimul slot de tip `kind` care e încă deschis (`event is None`,
-        `not _closed`). Un slot închis (redirect cu `redirectHasExtraInfo=False`)
-        nu mai poate primi ExtraInfo — asociere nedemonstrabilă."""
-        for s in reversed(slots):
-            if s.get("kind") == kind and s.get("event") is None and not s.get("_closed"):
-                return s
-        return None
-
-    def _transfer_pending(self, req_id: str, kind: str) -> None:
-        """Transferăm evenimentele `pending` de tip `kind` pe slotul deschis.
-
-        Dacă nu există slot deschis de tip corespunzător, rămân în `pending`
-        (se vor transfera la următoarea alocare). `pending` e ordonat — primii
-        eventuri ajung pe primul slot, urmare pe al doilea, etc.
-        """
-        pend = self._pending_extra.get(req_id, [])
-        if not pend: return
-        slots = self._slots.get(req_id, [])
-        still_pending: list[dict[str, Any]] = []
-        applied = 0
-        for p in pend:
-            if p.get("kind") != kind:
-                still_pending.append(p)
-                continue
-            # Alocăm pe ultimul slot deschis de tip corespunzător. Dacă e
-            # singurul, îl luăm; dacă nu există (slot alocat deja de alt
-            # `requestWillBeSent`), rămâne `pending`.
-            target = self._last_open_slot(slots, kind)
-            if target is None:
-                still_pending.append(p)
-                continue
-            target["event"] = p["event"]
-            if kind == "request":
-                self._apply_request_extra(req_id, p["event"])
-            else:
-                self._apply_response_extra_fields(req_id, p["event"])
-            applied += 1
-        if applied:
-            # Recalculez `pending`: păstrez doar cele care nu s-au aplicat.
-            # Simplu: rescriu lista cu `still_pending` + cele rămase.
-            self._pending_extra[req_id] = still_pending
-
-    def _apply_request_extra(self, req_id: str, event: dict[str, Any]) -> None:
-        """Aplică un `requestWillBeSentExtraInfo` pe starea curentă a cererii.
-
-        Nu salvăm `Content-Type` din cerere: nu e dovadă a tipului de media
-        servit de server. Salvezăm doar `referer` (când e disponibil).
-        """
-        req = self.requests.get(req_id)
-        if not req: return
-        h = event.get("headers") or {}
-        ref = _clean(_header_ci(h, "referer"))
-        if ref: req["referer"] = ref
+        self._apply_request_extra(rid, target["hop"], event)
+        self._sync_current_state(rid)
 
     def on_response_received(self, event: dict[str, Any]) -> dict[str, Any] | None:
-        req_id = event.get("requestId", "")
+        rid = event.get("requestId", "")
         resp_payload = event.get("response") or {}
         url = _clean(resp_payload.get("url") or "")
-        if not url or not req_id: return None
+        if not url or not rid: return None
         status = int(resp_payload.get("status") or 0)
         h = resp_payload.get("headers") or {}
         # `content_type` provine exclusiv din răspuns: header sau `mime`.
-        # Nu cădem pe `req["content_type"]` — nu e dovadă a tipului servit.
         ct = _clean(_header_ci(h, "content-type")) or _clean(resp_payload.get("mime", ""))
         frame_id = event.get("frameId", "")
 
-        self.responses[req_id] = {
+        self.responses[rid] = {
             "url": url, "status": status, "content_type": ct, "is_redirect": False,
             "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id)
         }
-        # `hasExtraInfo` decide orientarea slotului:
-        #  - `True`/absent: alocăm slot `response` (ExtraInfo urmează).
-        #  - `False`: alocăm totuși slot `response` (răspunsul curent e
-        #    definit, dar nu așteptăm ExtraInfo — slotul rămâne deschis,
-        #    `pending` de tip `response` nu se va aplica pe el).
-        self._allocate_slot(req_id, "response")
-        # Transferăm `pending` de response pe slotul alocat. Dacă `hasExtraInfo`
-        # e `False`, nu transferăm: asocierea nu e demonstrabilă.
-        if event.get("hasExtraInfo") is not False:
-            self._transfer_pending(req_id, "response")
-        return self.build_meta(req_id)
+        # Răspunsul final completează hopul curent (nu creează hop nou):
+        # `on_response_received` nu e un hop nou, ci completează hopul curent
+        # cu răspunsul final. Hopul curent e ultimul din `self._hops[rid]`.
+        hops = self._hops.get(rid, [])
+        if hops:
+            hops[-1]["response"] = dict(self.responses[rid])
+
+        # `hasExtraInfo` decide orientarea slotului (problema 3):
+        #   - `True`/absent: alocăm un slot `response` deschis (ExtraInfo urmează).
+        #   - `False`: alocăm un slot `response` închis (nu urmează ExtraInfo
+        #    demonstrabil — nu se mai asociază nimic pe hopul curent).
+        # Alocăm indiferent de `hasExtraInfo`, dar starea slotului (`closed`)
+        # guvernează dacă se consumă `pending`/se completează. Slotul `response`
+        # e asociat ultimului hop existent (cel curent): `on_response_received`
+        # NU creează un hop nou, ci completează hopul curent cu răspunsul final.
+        hops = self._hops.get(rid, [])
+        hop_index = len(hops) - 1 if hops else 0
+        slot_closed = event.get("hasExtraInfo") is False
+        self._slots.setdefault(rid, []).append(
+            {"kind": "response", "hop": hop_index, "event": None, "closed": slot_closed}
+        )
+
+        # Consumăm ordonat ExtraInfo-urile `pending` de response, doar dacă
+        # `hasExtraInfo` nu e `False` (problema 5: nu se aplică pe starea
+        # curentă fără explicație demonstrabilă).
+        if not slot_closed:
+            self._consume_pending(rid, "response", hop_index)
+        # Sincronizăm starea curentă cu hopul curent: dacă am consumat
+        # `pending` de response pe hopul curent, starea curentă trebuie să
+        # reflecteze ExtraInfo-ul aplicat (altfel `build_meta` nu-l vede).
+        self._sync_current_state(rid)
+        return self.build_meta(rid)
 
     def on_response_received_extra_info(self, event: dict[str, Any]) -> dict[str, Any] | None:
-        req_id = event.get("requestId", "")
-        if not req_id: return None
-        slots = self._slots.get(req_id, [])
-        # Luăm ultimul slot `response` deschis. Dacă există, asociem acolo
-        # (asociere ordonată, demonstrabilă). Dacă nu există încă, stocare
-        # `pending` — se va transfera la următorul `responseReceived`.
-        target = self._last_open_slot(slots, "response")
+        rid = event.get("requestId", "")
+        if not rid: return None
+        # Primul slot `response` deschis (ordonat, demonstrabil). Un slot
+        # închis (completat deja sau `hasExtraInfo=False`) NU mai primește
+        # ExtraInfo — asociere nedemonstrabilă (problema 4).
+        target = self._first_open_slot(rid, "response")
         if target is None:
-            self._pending_extra.setdefault(req_id, []).append(
-                {"kind": "response", "event": event}
+            # Stocare `pending`. `hop` e hopul curent (ultimul hop) la care ar
+            # fi fost demonstrabil — ExtraInfo care sosește `înaintea` slotului
+            # e mereu pentru hopul curent. Dacă nu există hopuri încă, hop-ul
+            # care va fi alocat e `0` (hopul inițial) — nu `None`.
+            hops = self._hops.get(rid, [])
+            pending_hop = len(hops) - 1 if hops else 0
+            self._pending_extra.setdefault(rid, []).append(
+                {"kind": "response", "hop": pending_hop, "event": event}
             )
             return None
         target["event"] = event
-        self._apply_response_extra_fields(req_id, event)
-        return self.build_meta(req_id)
+        self._apply_response_extra_fields(rid, target["hop"], event)
+        # Dacă am aplicat pe hopul curent, sincronizez starea curentă ca
+        # `build_meta` s-o vadă. Dacă am aplicat pe un hop anterior, starea
+        # curentă NU se atinge (problema 5).
+        self._sync_current_state(rid)
+        return self.build_meta(rid)
 
-    def _apply_response_extra_fields(self, req_id: str, event: dict[str, Any]) -> None:
-        """Aplică câmpurile unui `responseReceivedExtraInfo` pe răspunsul curent.
-
-        Se aplică pe `responses[req_id]` — starea curentă. Dacă e un redirect,
-        nu se aplică nimic: `is_redirect=True` înseamnă că slotul corespunzător
-        e unul de redirect, dar `build_meta` nu-l emite ca candidat, deci
-        aplicarea nu ar fi vizibilă.
-        """
-        resp = self.responses.get(req_id)
-        if not resp: return
-        h = event.get("headers") or {}
-        ct = _clean(_header_ci(h, "content-type"))
-        if ct: resp["content_type"] = ct
-        s = event.get("statusCode")
-        if s: resp["status"] = int(s)
-
-    def build_meta(self, req_id: str) -> dict[str, Any] | None:
-        req = self.requests.get(req_id)
-        resp = self.responses.get(req_id)
+    def build_meta(self, rid: str) -> dict[str, Any] | None:
+        # Folosim starea curentă: `self.requests[rid]` / `self.responses[rid]`.
+        # ExtraInfo aplicat hopului curent scrie pe `self._hops[rid][-1]`, care
+        # e identic cu starea curentă când nu s-a aplicat nimic. Dacă ExtraInfo
+        # s-a aplicat hopului anterior (un hop anterior), starea curentă NU e
+        # contaminată — exact ce vrem (problema 1, 5).
+        req = self.requests.get(rid)
+        resp = self.responses.get(rid)
         if not req or not resp or resp.get("is_redirect") or not resp.get("url"): return None
         return {
             "url": resp["url"], "referer": req.get("referer", ""), "method": req.get("method", "GET"),
@@ -272,7 +362,8 @@ class CdpCorrelator:
     def _resolve_frame_url(self, fid: str) -> str: return self._frames.get(fid, "")
     def forget(self, rid: str) -> None:
         self.requests.pop(rid, None); self.responses.pop(rid, None)
-        self._slots.pop(rid, None); self._pending_extra.pop(rid, None)
+        self._hops.pop(rid, None); self._slots.pop(rid, None)
+        self._pending_extra.pop(rid, None)
     def _evict(self) -> None:
         while len(self.requests) > self.max_requests: self.forget(next(iter(self.requests)))
 
@@ -316,16 +407,23 @@ class CdpObserver:
             try: await s.send(cmd)
             except Exception: pass
 
-    def on_request_will_be_sent(self, e: dict) -> None: self.correlator.on_request_will_be_sent(e)
+    def on_request_will_be_sent(self, e: dict) -> None:
+        rid = e.get("requestId", "")
+        self.correlator.on_request_will_be_sent(e)
+        if rid: self._maybe_emit(rid)
+
     def on_request_extra_info(self, e: dict) -> None:
         self.correlator.on_request_extra_info(e)
         if rid := e.get("requestId"): self._maybe_emit(rid)
+
     def on_response_received(self, e: dict) -> None:
         meta = self.correlator.on_response_received(e)
         if meta: self._maybe_emit(e.get("requestId", ""), meta=meta)
+
     def on_response_received_extra_info(self, e: dict) -> None:
         meta = self.correlator.on_response_received_extra_info(e)
         if meta: self._maybe_emit(e.get("requestId", ""), meta=meta)
+
     def on_frame_navigated(self, e: dict) -> None: self.correlator.on_frame_navigated(e)
 
     def _maybe_emit(self, rid: str, meta: dict | None = None) -> None:
