@@ -23,6 +23,13 @@ class CdpCorrelator:
         self._frames: dict[str, str] = {}
         self._pending_request_extra: dict[str, list[dict[str, Any]]] = {}
         self._pending_response_extra: dict[str, list[dict[str, Any]]] = {}
+        # Sloturi de răspuns pentru ExtraInfo, alocate la fiecare `responseReceived`
+        # (fără redirect), în ordinea apariției. Un requestId e reutilizat de
+        # fiecare redirect, de aceea folosim o listă per requestId — nu un dict
+        # — ca să nu aplicăm automat toate ExtraInfo-urile unei singure stări.
+        # O intrare marcată `None` înseamnă „slot alocat, aștept ExtraInfo";
+        # intrarea cu evenimentul stocate înseamnă „ExtraInfo asociat acestui răspuns".
+        self._resp_extra_slots: dict[str, list[dict[str, Any] | None]] = {}
 
     def on_request_will_be_sent(self, event: dict[str, Any]) -> None:
         req_id = event.get("requestId", "")
@@ -32,50 +39,45 @@ class CdpCorrelator:
         method = _clean(request.get("method") or "GET")
         req_headers = request.get("headers") or {}
         referer = _clean(_header_ci(req_headers, "referer"))
-        ct = _clean(_header_ci(req_headers, "content-type"))
         init = _initiator_url_as_string(event.get("initiator"))
         resource_type = _clean(event.get("type") or "unknown")
         frame_id = event.get("frameId", "")
 
-        redirect_resp = event.get("redirectResponse")
-        if redirect_resp:
-            redir_url = _clean(redirect_resp.get("url", ""))
-            # Salvăm răspunsul de redirect pentru istoric, dar îl marcam ca redirect
+        # Starea curentă a cererii. Redirect-urile reutilizează același `requestId`,
+        # deci nu moștenim `referer` de la starea anterioară (ar contamina).
+        # `initiator_url` e o proprietate stabilă a cererii — îl păstrăm dacă
+        # eventul curent nu-l are. Nu salvăm `Content-Type` din cerere: nu e
+        # dovadă a tipului de media servit de server.
+        prev = self.requests.get(req_id)
+        self.requests[req_id] = {
+            "url": url,
+            "method": method,
+            "referer": referer,
+            "initiator_url": init or (prev or {}).get("initiator_url", ""),
+            "resource_type": resource_type,
+        }
+
+        redir_resp = event.get("redirectResponse")
+        if redir_resp:
+            # Răspunsul de redirect: e marcat ca redirect, deci `build_meta`
+            # nu-l emite ca candidat. `redirectHasExtraInfo` (când e `True`)
+            # arată că urmează un `requestWillBeSentExtraInfo` pentru cererea
+            # curentă — nu alocăm sloturi: asocierea ExtraInfo se face pe
+            # `requestId` + ordinea apariției (ultimul slot așteptat).
+            redir_url = _clean(redir_resp.get("url", ""))
+            redir_status = int(redir_resp.get("status") or 302)
             self.responses[req_id] = {
-                "url": redir_url, "status": int(redirect_resp.get("status") or 302),
-                "content_type": _clean(_header_ci(redirect_resp.get("headers"), "content-type")),
+                "url": redir_url, "status": redir_status, "content_type": "",
                 "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id),
                 "is_redirect": True
             }
-            # Începem o stare nouă pentru cererea următoare
-            # Păstrăm initiator_url de la requestul anterior dacă eventul curent nu-l are
-            prev = self.requests.get(req_id)
-            prev_init = prev.get("initiator_url", "") if prev else ""
-            self.requests[req_id] = {
-                "url": url, "method": method, "referer": "", "content_type": "",
-                "initiator_url": init or prev_init, "resource_type": resource_type,
-                "redirected_from": redir_url
-            }
-        else:
-            prev = self.requests.get(req_id)
-            if prev:
-                self.requests[req_id] = {
-                    "url": url, "method": method, "referer": referer or prev.get("referer", ""),
-                    "content_type": ct or prev.get("content_type", ""),
-                    "initiator_url": init or prev.get("initiator_url", ""),
-                    "resource_type": resource_type,
-                    "redirected_from": prev.get("url", "")
-                }
-            else:
-                self.requests[req_id] = {
-                    "url": url, "method": method, "referer": referer, "content_type": ct,
-                    "initiator_url": init, "resource_type": resource_type,
-                    "redirected_from": ""
-                }
+
+        # ExtraInfo de cerere stocate în avans se aplică acum pe starea curentă.
         if req_id in self._pending_request_extra:
             for extra in self._pending_request_extra[req_id]:
                 self._apply_request_extra(req_id, extra)
             del self._pending_request_extra[req_id]
+
         self._evict()
 
     def on_request_extra_info(self, event: dict[str, Any]) -> None:
@@ -87,21 +89,27 @@ class CdpCorrelator:
         self._apply_request_extra(req_id, event)
 
     def _apply_request_extra(self, req_id: str, event: dict[str, Any]) -> None:
+        """Aplică un `requestWillBeSentExtraInfo` pe starea curentă a cererii.
+
+        Evident, nu salvăm Content-Type din cerere ca `content_type` al
+        răspunsului — cererea nu dovedește ce tip de media a servit serverul.
+        Salvezăm doar `referer` (când e disponibil).
+        """
         req = self.requests.get(req_id)
         if not req: return
         h = event.get("headers") or {}
         ref = _clean(_header_ci(h, "referer"))
-        ct = _clean(_header_ci(h, "content-type"))
         if ref: req["referer"] = ref
-        if ct: req["content_type"] = ct
 
     def on_response_received(self, event: dict[str, Any]) -> dict[str, Any] | None:
         req_id = event.get("requestId", "")
         resp_payload = event.get("response") or {}
         url = _clean(resp_payload.get("url") or "")
-        if not url: return None
+        if not url or not req_id: return None
         status = int(resp_payload.get("status") or 0)
         h = resp_payload.get("headers") or {}
+        # `content_type` provine exclusiv din răspuns: header sau `mime`.
+        # Nu cădem pe `req["content_type"]` — nu e dovadă a tipului servit.
         ct = _clean(_header_ci(h, "content-type")) or _clean(resp_payload.get("mime", ""))
         frame_id = event.get("frameId", "")
 
@@ -109,22 +117,53 @@ class CdpCorrelator:
             "url": url, "status": status, "content_type": ct, "is_redirect": False,
             "frame_id": frame_id, "frame_url": self._resolve_frame_url(frame_id)
         }
+        # Slot de ExtraInfo pentru răspunsul curent, alocat în ordinea apărutului.
+        # Slotul e `None` (în așteptare): dacă `hasExtraInfo` din event e `True`,
+        # un `responseReceivedExtraInfo` îl va completa. Dacă e `False`, rămâne
+        # `None` — asocierea ordonată nu îl atinge.
+        self._resp_extra_slots.setdefault(req_id, []).append(None)
         if req_id in self._pending_response_extra:
+            # ExtraInfo-uri stocate în avans: le asociem ordonat pe sloturile
+            # alocate (ultimul `None` → primul event, etc.), apoi aplicăm
+            # câmpurile pe răspunsul curent.
             for extra in self._pending_response_extra[req_id]:
-                self._apply_response_extra(req_id, extra)
+                self._apply_response_extra_fields(req_id, extra)
             del self._pending_response_extra[req_id]
         return self.build_meta(req_id)
 
     def on_response_received_extra_info(self, event: dict[str, Any]) -> dict[str, Any] | None:
         req_id = event.get("requestId", "")
         if not req_id: return None
-        if req_id not in self.responses:
+        # ExtraInfo sosit ÎNAINTE de responseReceived pentru acest răspuns:
+        # îl stocăm ca `pending` — se aplică la următorul responseReceived.
+        # Dacă a apărut deja un slot (responseReceived anterior, ExtraInfo întârziat),
+        # îl asociem acelui slot.
+        slots = self._resp_extra_slots.setdefault(req_id, [])
+        applied = False
+        # Cel mai recent slot care nu e completat și nu e marcat ca "nu are ExtraInfo".
+        # Aici luăm ultimul slot care e `None` (încă în așteptare) — ordonare strictă.
+        for i in range(len(slots) - 1, -1, -1):
+            if slots[i] is None:
+                slots[i] = event
+                applied = True
+                break
+        if not applied:
+            # Niciun slot așteptat (ExtraInfo sosit înainte de orice
+            # `responseReceived`): se stocare `pending` ca să se aplice când
+            # `responseReceived` alocă slotul.
             self._pending_response_extra.setdefault(req_id, []).append(event)
             return None
-        self._apply_response_extra(req_id, event)
+        # Aplică efectiv evenimentul pe răspunsul curent (headers, statusCode).
+        self._apply_response_extra_fields(req_id, event)
         return self.build_meta(req_id)
 
-    def _apply_response_extra(self, req_id: str, event: dict[str, Any]) -> None:
+    def _apply_response_extra_fields(self, req_id: str, event: dict[str, Any]) -> None:
+        """Aplică câmpurile unui `responseReceivedExtraInfo` pe răspunsul curent.
+
+        Precondiție: evenimentul e deja asociat unui slot alocat (bookkeeping
+        e responsabilitatea caller-ului). Dacă răspunsul e redirect, nu se
+        aplică nimic.
+        """
         resp = self.responses.get(req_id)
         if not resp or resp.get("is_redirect"): return
         h = event.get("headers") or {}
@@ -139,7 +178,7 @@ class CdpCorrelator:
         if not req or not resp or resp.get("is_redirect") or not resp.get("url"): return None
         return {
             "url": resp["url"], "referer": req.get("referer", ""), "method": req.get("method", "GET"),
-            "status": resp["status"], "content_type": resp.get("content_type") or req.get("content_type", ""),
+            "status": resp["status"], "content_type": resp.get("content_type", ""),
             "resource_type": req.get("resource_type", "unknown").lower(),
             "frame_url": resp.get("frame_url") or self._resolve_frame_url(resp.get("frame_id", "")),
             "initiator_url": req.get("initiator_url", "")
@@ -157,6 +196,7 @@ class CdpCorrelator:
     def forget(self, rid: str) -> None:
         self.requests.pop(rid, None); self.responses.pop(rid, None)
         self._pending_request_extra.pop(rid, None); self._pending_response_extra.pop(rid, None)
+        self._resp_extra_slots.pop(rid, None)
     def _evict(self) -> None:
         while len(self.requests) > self.max_requests: self.forget(next(iter(self.requests)))
 

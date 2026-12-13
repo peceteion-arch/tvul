@@ -1,0 +1,59 @@
+Lucrează în `E:\tvtester`, repository `peceteion-arch/tvul`.
+
+Aplică strict corecțiile de mai jos, rezultate din auditul independent al codului actual din GitHub. Nu face audit general și nu schimba arhitectura.
+
+**Fișiere permise:**
+- `tvtester/engine/cdp.py`
+- `tests/test_cdp.py`
+
+### 1. Separă corect Content-Type
+
+În `CdpCorrelator.build_meta()`:
+- `content_type` trebuie să provină exclusiv din răspuns (`responseReceived` sau `responseReceivedExtraInfo`).
+- Elimină fallback-ul la `req["content_type"]`.
+- Păstrează eventual Content-Type al cererii separat, numai dacă există un motiv real pentru el.
+- Nu considera Content-Type din request drept dovadă că serverul a livrat acel tip de media.
+
+### 2. Corectează ciclul de viață al ExtraInfo
+
+Folosește schema oficială CDP:
+https://chromedevtools.github.io/devtools-protocol/tot/Network/
+
+- `redirectHasExtraInfo` se citește din `requestWillBeSent`.
+- `hasExtraInfo` se citește din `responseReceived`.
+- `requestWillBeSentExtraInfo` conține headerele cererii.
+- `responseReceivedExtraInfo` conține headerele și statusul suplimentar al răspunsului.
+
+Corelează evenimentele ExtraInfo cu cererea/răspunsul corect din lanțul de redirecturi, inclusiv când sosesc înainte sau după evenimentul principal.
+
+Atenție: redirecturile reutilizează același `requestId`. Nu aplica automat toate evenimentele ExtraInfo unei singure stări curente. Folosește o asociere ordonată și respectă indicatorii `hasExtraInfo` și `redirectHasExtraInfo`.
+
+Nu inventa identificatori de generație și nu atribui metadate când asocierea nu poate fi demonstrată.
+
+### 3. Adaugă teste care detectează contaminarea
+
+În `tests/test_cdp.py`, testează obligatoriu:
+- Content-Type prezent numai în request: nu trebuie să apară drept Content-Type al răspunsului.
+- Redirect cu `redirectHasExtraInfo=False`.
+- Redirect cu `redirectHasExtraInfo=True`.
+- Două redirecturi succesive cu același requestId.
+- ExtraInfo sosit întârziat pentru un răspuns anterior.
+- `responseReceivedExtraInfo` sosit înainte și după `responseReceived`.
+- Verifică explicit că niciun Referer, status sau Content-Type nu ajunge la altă cerere/răspuns.
+
+Testele trebuie să folosească payload-uri CDP reale. Nu slăbi aserțiunile și nu elimina teste doar pentru a obține rezultate verzi.
+
+### 4. Limite
+
+Nu modifica alte module, nu implementa FFprobe/FFmpeg, nu schimba monitorizarea existentă și nu face commit.
+
+### 5. Testare
+
+Execută:
+`pytest tests/test_cdp.py -q`
+
+`pytest tests/test_candidates.py -q`
+
+`pytest tests --ignore=tests/test_capture_integration.py -q`
+
+Raportează rezultatul exact al comenzilor și fișierele modificate. Nu declara pasul închis dacă testele nu demonstrează izolarea metadatelor în redirecturi succesive.
