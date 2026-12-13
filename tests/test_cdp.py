@@ -1,11 +1,12 @@
-"""Teste pentru Pas 17: asociere demonstrabilă `ExtraInfo` pe hop.
+"""Teste pentru Pas 18: asociere demonstrabilă `ExtraInfo` pe hop.
 
-Semantica implementată (conform pas17.txt):
+Semantica CDP implementată (conform pas18.txt):
   - Un `requestWillBeSent` = un *hop*; redirect-urile reutilizează același
-    `requestId`. Metadatele nu se contaminează între hopuri.
-  - `redirectHasExtraInfo` se referă la cererea redirecționată (hopul anterior):
+    `requestId`. `redirectResponse` aparține HOPULUI ANTERIOR.
+  - `redirectHasExtraInfo` se referă la CEREA redirecționată (hopul anterior):
     `True` → urmează un `requestWillBeSentExtraInfo` pentru hopul anterior;
     `False` → nu urmează (slotul se închide, nu se asociază nimic demonstrabil).
+    Indicatorul NU se alocă hopului nou.
   - `hasExtraInfo` (din `responseReceived`) determină dacă răspunsul respectiv
     are `responseReceivedExtraInfo`.
   - Ordinea `ExtraInfo` față de evenimentele principale NU e garantată:
@@ -15,7 +16,12 @@ Semantica implementată (conform pas17.txt):
   - Un `ExtraInfo` se asociază primului slot deschis de tip corespunzător
     (asociere ordonată, demonstrabilă). Dacă nu există un slot demonstrabil,
     se stochează `pending` — nu se asociază pe starea curentă.
+  - ExtraInfo pentru un hop anterior NU modifică `requests` sau `responses`
+    ale hopului curent (izolarea obiectelor din `_hops`).
   - `Content-Type` provine exclusiv din răspuns, niciodată din cerere.
+  - Secvențele de teste folosesc CDP realist: `redirectResponse` e transportat
+    în `requestWillBeSent` al hopului următor; ExtraInfo nu e trimis când
+    indicatorul spune că nu există.
 """
 
 import asyncio
