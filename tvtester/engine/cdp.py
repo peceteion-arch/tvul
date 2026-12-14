@@ -28,7 +28,7 @@ def _empty_response(frame_id: str, frame_url: str) -> dict[str, Any]:
 
 class CdpCorrelator:
     """Corelează evenimentele CDP în hopuri per `requestId` și aplică `ExtraInfo`
-    demonstrabil (pas 23B).
+    demonstrabil (pas 23C).
 
     Modelul de memorie:
       - Fiecare hop are propriul slot `request`, creat o singură dată.
@@ -144,6 +144,22 @@ class CdpCorrelator:
                     found = True; break
             if not found: break
 
+    def _enforce_per_rid_limit(self, rid: str) -> None:
+        """Limitează toate structurile unui requestId (pending + cozi) la max_pending_per_rid."""
+        total_rid = (
+            len(self._pending_extra.get(rid, []))
+            + len(self._extra_request_queue.get(rid, []))
+            + len(self._extra_response_queue.get(rid, []))
+        )
+        while total_rid > self.max_pending_per_rid:
+            # Elimină cea mai veche intrare (FIFO) din cele trei structuri
+            for d in [self._pending_extra, self._extra_request_queue, self._extra_response_queue]:
+                if d.get(rid):
+                    d[rid].pop(0)
+                    if not d[rid]: d.pop(rid)
+                    total_rid -= 1
+                    break
+
     # ---------------------------------------------------------------- events
 
     def on_request_will_be_sent(self, event: dict[str, Any]) -> None:
@@ -185,16 +201,23 @@ class CdpCorrelator:
                     if prev_req_slots and prev_req_slots[0]["event"] is None:
                         self._extra_request_queue.setdefault(rid, []).append(prev_index)
 
-                    # Slot response pentru hopul anterior.
-                    slots.append({"kind": "response", "hop": prev_index, "event": None, "closed": False})
-                    self._extra_response_queue.setdefault(rid, []).append(prev_index)
+                    # Creăm slot response DOAR dacă nu există deja un slot response pentru acest hop.
+                    existing_resp = [s for s in slots if s["kind"] == "response" and s["hop"] == prev_index]
+                    if not existing_resp:
+                        slots.append({"kind": "response", "hop": prev_index, "event": None, "closed": False})
+                        self._extra_response_queue.setdefault(rid, []).append(prev_index)
 
+                    self._enforce_per_rid_limit(rid)
                     self._enforce_global_limit()
                     self._consume_pending(rid, "response", prev_index)
                 else:
-                    # Închidem și curățăm dacă nu mai vine ExtraInfo.
-                    self._extra_request_queue.pop(rid, None)
-                    self._extra_response_queue.pop(rid, None)
+                    # Închidem și curățăm DOAR intrările pentru prev_index.
+                    # Nu ștergem toată coada (ar elimina așteptările redirecturilor anterioare).
+                    self._extra_request_queue[rid] = [h for h in self._extra_request_queue.get(rid, []) if h != prev_index]
+                    self._extra_response_queue[rid] = [h for h in self._extra_response_queue.get(rid, []) if h != prev_index]
+                    if not self._extra_request_queue.get(rid): self._extra_request_queue.pop(rid, None)
+                    if not self._extra_response_queue.get(rid): self._extra_response_queue.pop(rid, None)
+
                     for s in slots:
                         if s["kind"] == "request" and s["hop"] == prev_index:
                             s["closed"] = True
@@ -321,12 +344,9 @@ class CdpCorrelator:
 
     def _evict(self) -> None:
         """Curăță ID-urile orfane (doar pending/cozi) și face evictare pe requests."""
-        # 1. Curățăm ID-urile care au doar pending/cozi dar nu au cerere asociată (orfane)
         orphan_rids = (set(self._pending_extra.keys()) | set(self._extra_request_queue.keys()) | set(self._extra_response_queue.keys())) - set(self.requests.keys())
         for rid in orphan_rids:
             self.forget(rid)
-
-        # 2. Evictare bazată pe limita de cereri active
         while len(self.requests) > self.max_requests:
             rid = next(iter(self.requests)); self.forget(rid)
 

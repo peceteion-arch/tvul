@@ -1,0 +1,112 @@
+PAS 23C — Corectarea finală a cozilor și păstrarea testelor CDP
+
+Continuă strict implementarea PAS23. Nu modifica arhitectura și nu trece la FFprobe/FFmpeg.
+
+Fișiere permise:
+
+    tvtester/engine/cdp.py
+
+    tests/test_cdp.py
+
+1. Corectează curățarea cozilor la redirect
+
+În on_request_will_be_sent(), elimină utilizarea:
+
+self._extra_request_queue.pop(rid, None)
+
+și
+
+self._extra_response_queue.pop(rid, None)
+
+ca mecanism general de curățare la redirectHasExtraInfo=False sau indicator absent.
+
+Aceste operații șterg și așteptările redirecturilor anterioare, încă valide.
+
+Elimină numai intrările pentru prev_index, fără să afectezi alte hopuri ale aceluiași requestId.
+
+Curăță în mod corespunzător și pending-ul și sloturile asociate hopului respectiv.
+2. Previne sloturile response duplicate
+
+Înainte de a crea un slot response pentru hopul anterior:
+
+    verifică dacă există deja un slot response pentru acel hop;
+
+    verifică dacă a primit deja ExtraInfo;
+
+    nu crea sloturi duplicate;
+
+    nu adăuga așteptări duplicate în coada response.
+
+Dacă slotul există și are eveniment, păstrează asocierea existentă.
+3. Aplică limite per requestId și cozilor
+
+max_pending_per_rid trebuie să protejeze:
+
+    pending request;
+
+    pending response;
+
+    _extra_request_queue;
+
+    _extra_response_queue.
+
+Limita globală trebuie să includă toate aceste intrări.
+
+Corectează testul global: după fiecare inserare, totalul trebuie să fie efectiv cel mult max_global_pending, nu limita plus unu.
+
+Evacuarea trebuie să elimine intrări individuale, determinist, și să nu șteargă inutil alte hopuri.
+4. Restaurează testele eliminate
+
+Compară tests/test_cdp.py cu versiunea din commitul PAS23 anterior și restaurează testele relevante eliminate.
+
+În mod obligatoriu, păstrează verificări separate pentru:
+
+    request și response ExtraInfo în ordine diferită;
+
+    izolarea între request ID-uri;
+
+    status și Content-Type din response ExtraInfo;
+
+    hasExtraInfo=False;
+
+    separarea cozilor request/response;
+
+    două redirecturi consecutive;
+
+    limitele globale și per ID;
+
+    forget() și _evict().
+
+Nu elimina teste existente pentru a obține rezultate verzi.
+5. Scenarii suplimentare obligatorii
+
+Adaugă teste pentru:
+
+    Hopul 0 așteaptă ExtraInfo, hopul 1 este redirecționat cu redirectHasExtraInfo=False; așteptarea hopului 0 trebuie păstrată.
+
+    Două redirecturi consecutive cu așteptări active pentru hopuri diferite.
+
+    ExtraInfo întârziat pentru hopul 0 după redirectul hopului 1.
+
+    Cozi fără intrări duplicate sau stale.
+
+    Limită per ID pentru fiecare coadă separat.
+
+    Limită globală după fiecare inserare.
+
+    Nicio asociere generică nu trebuie să atribuie un eveniment unui hop greșit când există o așteptare anterioară încă validă.
+
+Verifică valorile reale din _hops, _slots, _pending_extra, ambele cozi, requests și responses.
+6. Verificare
+
+Rulează:
+
+pytest tests/test_cdp.py -q
+
+pytest tests/test_candidates.py -q
+
+pytest tests --ignore=tests/test_capture_integration.py -q
+
+Raportează rezultatele exacte, git diff --stat și git status --short.
+
+Nu face commit și nu face push. Nu modifica alte module. Nu începe integrarea FFprobe/FFmpeg.
