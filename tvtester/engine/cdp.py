@@ -28,14 +28,14 @@ def _empty_response(frame_id: str, frame_url: str) -> dict[str, Any]:
 
 class CdpCorrelator:
     """Corelează evenimentele CDP în hopuri per `requestId` și aplică `ExtraInfo`
-    demonstrabil (pas 22).
+    demonstrabil (pas 23).
 
     Modelul de memorie:
       - Fiecare hop are propriul slot `request`, creat o singură dată.
       - `redirectResponse` aparține HOPULUI ANTERIOR.
       - `redirectHasExtraInfo=True` păstrează sloturile de request și de
-        răspuns ale hopului anterior deschise, astfel încât evenimentele
-        ExtraInfo întârziate pot fi asociate acestuia.
+        răspuns ale hopului anterior deschise și înregistrează așteptări
+        explicit în cozi separate (una pentru request, una pentru response).
       - `redirectHasExtraInfo=False` sau indicatorul absent închide sloturile
         anterior care nu mai pot primi ExtraInfo.
       - `hasExtraInfo` din `responseReceived` guvernează dacă răspunsul poate
@@ -43,8 +43,11 @@ class CdpCorrelator:
       - `responseReceivedExtraInfo.headers` sunt headerele brute; sunt aplicate
         direct răspunsului asociat (inclusiv Content-Type).
       - `pending` este limitat per `requestId` și global, evictat FIFO.
+      - Cozi de asociere (`_extra_request_queue`, `_extra_response_queue`) sunt
+        contorizate în limita globală de memorie.
 
     Aceste reguli se aplică fără presupuneri despre ordinea sosirii.
+    Dacă asocierea unui eveniment rămâne ambiguă, este păstrată neasociată.
     """
 
     def __init__(self, max_requests: int = 500, max_pending_per_rid: int = 20, max_global_pending: int = 2000) -> None:
@@ -57,9 +60,10 @@ class CdpCorrelator:
         self._hops: dict[str, list[dict[str, Any]]] = {}
         self._slots: dict[str, list[dict[str, Any]]] = {}
         self._pending_extra: dict[str, list[dict[str, Any]]] = {}
-        # Coada de hopuri aflate în așteptare pentru ExtraInfo (rhei=True).
-        # Fiecare intrare: {"kind": "request"|"response", "hop": int}
-        self._extra_hop_queue: dict[str, list[dict[str, Any]]] = {}
+        # Cozi de așteptare ExtraInfo pentru redirecturi (rhei=True).
+        # Fiecare conține indicii de hop care așteaptă un eveniment ExtraInfo.
+        self._extra_request_queue: dict[str, list[int]] = {}
+        self._extra_response_queue: dict[str, list[int]] = {}
 
     # ---------------------------------------------------------------- helpers
 
@@ -73,6 +77,7 @@ class CdpCorrelator:
                 and (hop is None or s["hop"] == hop)]
 
     def _sync_current_state(self, rid: str) -> None:
+        """Copiază hopul curent (ultimul) pe starea curentă."""
         hops = self._hops.get(rid, [])
         if not hops: return
         last = hops[-1]
@@ -90,6 +95,7 @@ class CdpCorrelator:
         hops = self._hops.get(rid, [])
         if not (0 <= hop < len(hops)): return
         target = hops[hop]["response"]
+        # Headerele brute din ExtraInfo se aplică răspunsului asociat.
         h = event.get("headers") or {}
         ct = _clean(_header_ci(h, "content-type"))
         if ct: target["content_type"] = ct
@@ -97,6 +103,7 @@ class CdpCorrelator:
         if s: target["status"] = int(s)
 
     def _consume_pending(self, rid: str, kind: str, hop: int) -> None:
+        """Consumă `pending`-ul de tip `kind` pentru hopul `hop` dacă nu e ambiguu."""
         pend = self._pending_extra.get(rid, [])
         if not pend: return
         remaining: list[dict[str, Any]] = []
@@ -107,21 +114,44 @@ class CdpCorrelator:
                 if len(eligible) == 1:
                     slot = eligible[0]
                     slot["event"] = p["event"]
-                    if kind == "request": self._apply_request_extra(rid, hop, p["event"])
-                    else: self._apply_response_extra_fields(rid, hop, p["event"])
+                    if kind == "request":
+                        self._apply_request_extra(rid, hop, p["event"])
+                    else:
+                        self._apply_response_extra_fields(rid, hop, p["event"])
                     changed = True
-                else: remaining.append(p)
-            else: remaining.append(p)
-        if changed: self._pending_extra[rid] = remaining
+                else:
+                    remaining.append(p)
+            else:
+                remaining.append(p)
+        if changed:
+            self._pending_extra[rid] = remaining
 
     def _add_pending(self, rid: str, kind: str, hop: int, event: dict[str, Any]) -> None:
-        total_pending = sum(len(p) for p in self._pending_extra.values())
-        if total_pending >= self.max_global_pending and self._pending_extra:
-            oldest_rid = next(iter(self._pending_extra))
-            self._pending_extra.pop(oldest_rid, None)
+        """Adaugă un eveniment în pending cu limitare per rid și globală."""
+        self._enforce_global_limit()
         pends = self._pending_extra.setdefault(rid, [])
-        if len(pends) >= self.max_pending_per_rid: pends.pop(0)
+        if len(pends) >= self.max_pending_per_rid:
+            pends.pop(0)
         pends.append({"kind": kind, "hop": hop, "event": event})
+
+    def _enforce_global_limit(self) -> None:
+        """Elimină intrări veche dacă memoria pending + cozi depășește limita globală."""
+        total = (
+            sum(len(p) for p in self._pending_extra.values())
+            + sum(len(q) for q in self._extra_request_queue.values())
+            + sum(len(q) for q in self._extra_response_queue.values())
+        )
+        if total < self.max_global_pending: return
+        # Eliminăm cea mai veche intrare (primul rid din dict, FIFO)
+        if self._pending_extra:
+            rid = next(iter(self._pending_extra))
+            self._pending_extra.pop(rid, None)
+        if self._extra_request_queue:
+            rid = next(iter(self._extra_request_queue))
+            self._extra_request_queue.pop(rid, None)
+        if self._extra_response_queue:
+            rid = next(iter(self._extra_response_queue))
+            self._extra_response_queue.pop(rid, None)
 
     # ---------------------------------------------------------------- events
 
@@ -157,16 +187,18 @@ class CdpCorrelator:
 
             rhei = event.get("redirectHasExtraInfo")
             slots = self._slots.setdefault(rid, [])
-            # Închidem request-ul anterior dacă rhei!=True
-            if rhei is not True and prev_index >= 0:
-                for s in slots:
-                    if s["kind"] == "request" and s["hop"] == prev_index:
-                        s["closed"] = True
-
-            # Dacă rhei=True, hopul anterior rămâne disponibil pentru ExtraInfo
-            if rhei is True and prev_index >= 0:
-                queue = self._extra_hop_queue.setdefault(rid, [])
-                queue.append({"kind": "request", "hop": prev_index})
+            if prev_index >= 0:
+                if rhei is True:
+                    # Slotul de request anterior rămâne deschis pentru ExtraInfo întârziat.
+                    self._extra_request_queue.setdefault(rid, []).append(prev_index)
+                    # Creăm slot de răspuns pentru hopul anterior.
+                    slots.append({"kind": "response", "hop": prev_index, "event": None, "closed": False})
+                    self._extra_response_queue.setdefault(rid, []).append(prev_index)
+                else:
+                    # Închidem sloturile anterior — nu mai pot primi ExtraInfo.
+                    for s in slots:
+                        if s["kind"] == "request" and s["hop"] == prev_index:
+                            s["closed"] = True
 
             new_index = len(hops)
             hops.append({"request": dict(self.requests[rid]), "response": _empty_response(frame_id, frame_url)})
@@ -184,35 +216,39 @@ class CdpCorrelator:
             )
             self._consume_pending(rid, "request", new_index)
             self._sync_current_state(rid)
+
         self._evict()
 
     def on_request_extra_info(self, event: dict[str, Any]) -> None:
         rid = event.get("requestId", "")
         if not rid: return
 
-        # Dacă există hopuri în coada de așteptare ExtraInfo, asociem la cel mai vechi
-        queue = self._extra_hop_queue.get(rid, [])
+        # Dacă există hopuri în coada de așteptare request ExtraInfo (redirectHasExtraInfo=True),
+        # asociem evenimentul cu cel mai vechi hop așteptător.
+        queue = self._extra_request_queue.get(rid, [])
         if queue:
-            target = queue.pop(0)
-            hop = target["hop"]
-            eligible = self._get_eligible_slots(rid, "request", hop=hop)
+            target_hop = queue.pop(0)
+            eligible = [s for s in self._slots.get(rid, [])
+                        if s["kind"] == "request" and s["hop"] == target_hop
+                        and s["event"] is None and not s["closed"]]
             if len(eligible) == 1:
                 slot = eligible[0]
                 slot["event"] = event
-                self._apply_request_extra(rid, hop, event)
-                return
-            else:
-                # Slotul nu mai e eligibil - rimitem în coadă (sau l-am pierdut)
-                queue.insert(0, target)
+                self._apply_request_extra(rid, target_hop, event)
+                if target_hop == self._last_hop(rid):
+                    self._sync_current_state(rid)
+            return
 
+        # Fără redirect activ: asociere generică (deschis/unchanged/close).
         eligible = self._get_eligible_slots(rid, "request")
         if len(eligible) == 1:
             target = eligible[0]
             target["event"] = event
             self._apply_request_extra(rid, target["hop"], event)
-            if target["hop"] == self._last_hop(rid): self._sync_current_state(rid)
+            if target["hop"] == self._last_hop(rid):
+                self._sync_current_state(rid)
         else:
-            self._add_pending(rid, "request", self._last_hop(rid), event)
+            self._add_pending(rid, "request", len(self._hops.get(rid, [])), event)
 
     def on_response_received(self, event: dict[str, Any]) -> dict[str, Any] | None:
         rid = event.get("requestId", "")
@@ -235,41 +271,49 @@ class CdpCorrelator:
             self._slots.setdefault(rid, []).append(
                 {"kind": "response", "hop": cur, "event": None, "closed": slot_closed}
             )
+
             if slot_closed:
-                # Ștergem din coada ExtraInfo dacă răspunsul nu mai poate primi ExtraInfo
-                if rid in self._extra_hop_queue:
-                    self._extra_hop_queue[rid] = [e for e in self._extra_hop_queue[rid]
-                                                  if not (e["kind"] == "response" and e["hop"] == cur)]
+                # Șterge așteptarea de response pentru acest hop (nu va veni ExtraInfo).
+                if rid in self._extra_response_queue:
+                    self._extra_response_queue[rid] = [h for h in self._extra_response_queue[rid] if h != cur]
                 if rid in self._pending_extra:
                     self._pending_extra[rid] = [p for p in self._pending_extra[rid]
                                               if not (p["kind"] == "response" and p["hop"] == cur)]
-            else: self._consume_pending(rid, "response", cur)
+            else:
+                self._consume_pending(rid, "response", cur)
+
         self._sync_current_state(rid)
         return self.build_meta(rid)
 
     def on_response_received_extra_info(self, event: dict[str, Any]) -> dict[str, Any] | None:
         rid = event.get("requestId", "")
         if not rid: return None
-        queue = self._extra_hop_queue.get(rid, [])
+
+        # Dacă există hopuri în coada de așteptare response ExtraInfo (redirectHasExtraInfo=True).
+        queue = self._extra_response_queue.get(rid, [])
         if queue:
-            target = queue.pop(0)
-            hop = target["hop"]
-            eligible = self._get_eligible_slots(rid, "response", hop=hop)
+            target_hop = queue.pop(0)
+            eligible = [s for s in self._slots.get(rid, [])
+                        if s["kind"] == "response" and s["hop"] == target_hop
+                        and s["event"] is None and not s["closed"]]
             if len(eligible) == 1:
                 slot = eligible[0]
                 slot["event"] = event
-                self._apply_response_extra_fields(rid, hop, event)
-                return self.build_meta(rid)
-            else:
-                queue.insert(0, target)
+                self._apply_response_extra_fields(rid, target_hop, event)
+                if target_hop == self._last_hop(rid):
+                    self._sync_current_state(rid)
+            return self.build_meta(rid)
 
+        # Fără redirect activ: asociere generică.
         eligible = self._get_eligible_slots(rid, "response")
         if len(eligible) == 1:
             target = eligible[0]
             target["event"] = event
             self._apply_response_extra_fields(rid, target["hop"], event)
-            if target["hop"] == self._last_hop(rid): self._sync_current_state(rid)
-        else: self._add_pending(rid, "response", self._last_hop(rid), event)
+            if target["hop"] == self._last_hop(rid):
+                self._sync_current_state(rid)
+        else:
+            self._add_pending(rid, "response", max(0, len(self._hops.get(rid, [])) - 1), event)
         return self.build_meta(rid)
 
     def build_meta(self, rid: str) -> dict[str, Any] | None:
@@ -300,7 +344,8 @@ class CdpCorrelator:
         self._hops.pop(rid, None)
         self._slots.pop(rid, None)
         self._pending_extra.pop(rid, None)
-        self._extra_hop_queue.pop(rid, None)
+        self._extra_request_queue.pop(rid, None)
+        self._extra_response_queue.pop(rid, None)
 
     def _evict(self) -> None:
         while len(self.requests) > self.max_requests:
