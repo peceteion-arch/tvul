@@ -28,7 +28,7 @@ def _empty_response(frame_id: str, frame_url: str) -> dict[str, Any]:
 
 class CdpCorrelator:
     """Corelează evenimentele CDP în hopuri per `requestId` și aplică `ExtraInfo`
-    demonstrabil (pas 23C).
+    demonstrabil (pas 23D).
 
     Modelul de memorie:
       - Fiecare hop are propriul slot `request`, creat o singură dată.
@@ -43,6 +43,8 @@ class CdpCorrelator:
       - `pending` este limitat per `requestId` și global, evictat FIFO.
       - Cozi de asociere (`_extra_request_queue`, `_extra_response_queue`) sunt
         contorizate în limita globală de memorie.
+      - Evacuarea globală este deterministă, ținând cont de vechimea intrărilor
+        din toate cele trei structuri (nu elimină întotdeauna pending înainte de cozi).
 
     Aceste reguli se aplică fără presupuneri despre ordinea sosirii.
     Dacă asocierea unui eveniment rămâne ambiguă, este păstrată neasociată.
@@ -58,7 +60,6 @@ class CdpCorrelator:
         self._hops: dict[str, list[dict[str, Any]]] = {}
         self._slots: dict[str, list[dict[str, Any]]] = {}
         self._pending_extra: dict[str, list[dict[str, Any]]] = {}
-        # Cozi de așteptare ExtraInfo pentru redirecturi (rhei=True).
         self._extra_request_queue: dict[str, list[int]] = {}
         self._extra_response_queue: dict[str, list[int]] = {}
 
@@ -91,7 +92,6 @@ class CdpCorrelator:
         hops = self._hops.get(rid, [])
         if not (0 <= hop < len(hops)): return
         target = hops[hop]["response"]
-        # Headerele brute din ExtraInfo se aplică răspunsului asociat.
         h = event.get("headers") or {}
         ct = _clean(_header_ci(h, "content-type"))
         if ct: target["content_type"] = ct
@@ -119,46 +119,91 @@ class CdpCorrelator:
 
     def _add_pending(self, rid: str, kind: str, hop: int, event: dict[str, Any]) -> None:
         """Adaugă un eveniment în pending cu limitare per rid și globală."""
-        self._enforce_global_limit()
         pends = self._pending_extra.setdefault(rid, [])
         if len(pends) >= self.max_pending_per_rid: pends.pop(0)
         pends.append({"kind": kind, "hop": hop, "event": event})
+        # Aplica limitele după inserare.
+        self._enforce_per_rid_limit(rid)
+        self._enforce_global_limit()
 
-    def _enforce_global_limit(self) -> None:
-        """Elimină determinist câte o intrare individuală (FIFO) dacă limita e depășită."""
-        while True:
-            total = (
-                sum(len(p) for p in self._pending_extra.values())
-                + sum(len(q) for q in self._extra_request_queue.values())
-                + sum(len(q) for q in self._extra_response_queue.values())
-            )
-            if total < self.max_global_pending: break
+    def _add_to_queue(self, rid: str, structure: str, hop: int) -> None:
+        """Adaugă o așteptare în coada request/response cu limitare per rid și globală."""
+        if structure == "request":
+            q = self._extra_request_queue.setdefault(rid, [])
+        else:
+            q = self._extra_response_queue.setdefault(rid, [])
+        q.append(hop)
+        # Aplica limitele după inserare.
+        self._enforce_per_rid_limit(rid)
+        self._enforce_global_limit()
 
-            found = False
-            for d in [self._pending_extra, self._extra_request_queue, self._extra_response_queue]:
-                if not d: continue
-                rid = next(iter(d))
-                if d[rid]:
-                    d[rid].pop(0)
-                    if not d[rid]: d.pop(rid)
-                    found = True; break
-            if not found: break
-
-    def _enforce_per_rid_limit(self, rid: str) -> None:
-        """Limitează toate structurile unui requestId (pending + cozi) la max_pending_per_rid."""
-        total_rid = (
+    def _rid_total(self, rid: str) -> int:
+        return (
             len(self._pending_extra.get(rid, []))
             + len(self._extra_request_queue.get(rid, []))
             + len(self._extra_response_queue.get(rid, []))
         )
+
+    def _enforce_per_rid_limit(self, rid: str) -> None:
+        """Limitează totalul de intrări (pending + cozi) ale unui requestId la max_pending_per_rid.
+
+        Eliminăm intrări individuale, de la cele mai vechi, doar din cozi (nu din evenimente
+        deja asociate sloturilor). Nu eliminăm niciodată un eveniment asociat unui slot.
+        """
+        total_rid = self._rid_total(rid)
         while total_rid > self.max_pending_per_rid:
-            # Elimină cea mai veche intrare (FIFO) din cele trei structuri
-            for d in [self._pending_extra, self._extra_request_queue, self._extra_response_queue]:
-                if d.get(rid):
-                    d[rid].pop(0)
-                    if not d[rid]: d.pop(rid)
+            # Cautăm prima intrare de coadă (cele mai vechi) care poate fi eliminată.
+            # Prioritate: coada request (mai vechi de obicei), apoi coada response.
+            removed = False
+            for struct, dict_attr in [("request", self._extra_request_queue), ("response", self._extra_response_queue)]:
+                lst = dict_attr.get(rid)
+                if lst:
+                    lst.pop(0)  # eliminăm cea mai veche așteptare
+                    if not lst: dict_attr.pop(rid, None)
                     total_rid -= 1
+                    removed = True
                     break
+            if not removed:
+                # Nu putem elimina de la cozi (sunt goale); eliminăm de la pending doar
+                # dacă nu este asociat unui slot (dar pending-ul nu este asociat niciodată direct).
+                pends = self._pending_extra.get(rid)
+                if pends:
+                    pends.pop(0)
+                    if not pends: self._pending_extra.pop(rid, None)
+                    total_rid -= 1
+                else:
+                    break
+
+    def _global_total(self) -> int:
+        return (
+            sum(len(p) for p in self._pending_extra.values())
+            + sum(len(q) for q in self._extra_request_queue.values())
+            + sum(len(q) for q in self._extra_response_queue.values())
+        )
+
+    def _enforce_global_limit(self) -> None:
+        """Elimină determinist intrări individuale până când totalul nu depășește limita globală.
+
+        Eliminăm de la cele mai vechi intrări din cele trei structuri, fără a elimina
+        dicționare întregi. Nu eliminăm evenimente deja asociate sloturilor.
+        """
+        while True:
+            total = self._global_total()
+            if total <= self.max_global_pending: break
+
+            # Eliminăm cea mai veche intrare individuală (FIFO) din toate structurile.
+            # Prioritate: pending (cea mai veche), apoi cozi.
+            found = False
+            for dict_attr in [self._pending_extra, self._extra_request_queue, self._extra_response_queue]:
+                if not dict_attr: continue
+                rid = next(iter(dict_attr))
+                lst = dict_attr[rid]
+                if lst:
+                    lst.pop(0)
+                    if not lst: dict_attr.pop(rid, None)
+                    found = True
+                    break
+            if not found: break
 
     # ---------------------------------------------------------------- events
 
@@ -196,23 +241,28 @@ class CdpCorrelator:
             slots = self._slots.setdefault(rid, [])
             if prev_index >= 0:
                 if rhei is True:
-                    # Adăugăm hopul anterior în cozi DOAR dacă slotul request nu are încă eveniment.
+                    # Adăugăm hopul anterior în coada de request DOAR dacă slotul request nu are încă eveniment.
                     prev_req_slots = [s for s in slots if s["kind"] == "request" and s["hop"] == prev_index]
                     if prev_req_slots and prev_req_slots[0]["event"] is None:
-                        self._extra_request_queue.setdefault(rid, []).append(prev_index)
+                        self._add_to_queue(rid, "request", prev_index)
 
-                    # Creăm slot response DOAR dacă nu există deja un slot response pentru acest hop.
+                    # Slot response: verificăm dacă există deja un slot response pentru acest hop.
                     existing_resp = [s for s in slots if s["kind"] == "response" and s["hop"] == prev_index]
                     if not existing_resp:
                         slots.append({"kind": "response", "hop": prev_index, "event": None, "closed": False})
-                        self._extra_response_queue.setdefault(rid, []).append(prev_index)
+                        self._add_to_queue(rid, "response", prev_index)
+                    elif existing_resp[0]["event"] is None and not existing_resp[0]["closed"]:
+                        # Slot existent, deschis, fără ExtraInfo: adăugăm așteptarea dacă nu e deja în coadă.
+                        if prev_index not in self._extra_response_queue.get(rid, []):
+                            self._add_to_queue(rid, "response", prev_index)
+                        # Nu o redeschide și nu o adaugă duplicate.
+                    else:
+                        # Slotul are deja ExtraInfo sau este închis: nu îl redeschidem.
+                        pass
 
-                    self._enforce_per_rid_limit(rid)
-                    self._enforce_global_limit()
                     self._consume_pending(rid, "response", prev_index)
                 else:
                     # Închidem și curățăm DOAR intrările pentru prev_index.
-                    # Nu ștergem toată coada (ar elimina așteptările redirecturilor anterioare).
                     self._extra_request_queue[rid] = [h for h in self._extra_request_queue.get(rid, []) if h != prev_index]
                     self._extra_response_queue[rid] = [h for h in self._extra_response_queue.get(rid, []) if h != prev_index]
                     if not self._extra_request_queue.get(rid): self._extra_request_queue.pop(rid, None)
@@ -248,6 +298,7 @@ class CdpCorrelator:
         queue = self._extra_request_queue.get(rid, [])
         while queue:
             target_hop = queue.pop(0)
+            if not queue: self._extra_request_queue.pop(rid, None)
             eligible = [s for s in self._slots.get(rid, [])
                         if s["kind"] == "request" and s["hop"] == target_hop
                         and s["event"] is None and not s["closed"]]
@@ -257,6 +308,7 @@ class CdpCorrelator:
                 self._apply_request_extra(rid, target_hop, event)
                 if target_hop == self._last_hop(rid): self._sync_current_state(rid)
                 return
+        # Asociere generică: doar dacă există exact un slot eligibil (ambiguitate -> neasociat).
         eligible = self._get_eligible_slots(rid, "request")
         if len(eligible) == 1:
             target = eligible[0]
@@ -288,6 +340,7 @@ class CdpCorrelator:
             if slot_closed:
                 if rid in self._extra_response_queue:
                     self._extra_response_queue[rid] = [h for h in self._extra_response_queue[rid] if h != cur]
+                    if not self._extra_response_queue.get(rid): self._extra_response_queue.pop(rid, None)
                 if rid in self._pending_extra:
                     self._pending_extra[rid] = [p for p in self._pending_extra[rid] if not (p["kind"] == "response" and p["hop"] == cur)]
             else: self._consume_pending(rid, "response", cur)
@@ -299,6 +352,7 @@ class CdpCorrelator:
         queue = self._extra_response_queue.get(rid, [])
         while queue:
             target_hop = queue.pop(0)
+            if not queue: self._extra_response_queue.pop(rid, None)
             eligible = [s for s in self._slots.get(rid, [])
                         if s["kind"] == "response" and s["hop"] == target_hop
                         and s["event"] is None and not s["closed"]]

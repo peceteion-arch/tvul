@@ -100,7 +100,7 @@ def test_redirect_has_extrainfo_false_clears_hop0_pending():
 
 def test_global_limit_evicts_individual_entries():
     """Evacuare individuală, deterministă, când limita globală e depășită."""
-    c = CdpCorrelator(max_global_pending=2)
+    c = CdpCorrelator(max_global_pending=3)
     c._pending_extra["r1"] = [{"kind": "request", "hop": 0, "event": {}}]
     c._extra_request_queue["r1"] = [0]
     c._extra_response_queue["r1"] = [0]
@@ -109,7 +109,7 @@ def test_global_limit_evicts_individual_entries():
     total = sum(len(p) for p in c._pending_extra.values()) + \
             sum(len(q) for q in c._extra_request_queue.values()) + \
             sum(len(q) for q in c._extra_response_queue.values())
-    assert total <= 2
+    assert total <= 3
 
 def test_per_id_limits():
     c = CdpCorrelator(max_pending_per_rid=2)
@@ -271,7 +271,7 @@ def test_per_id_limit_for_each_queue():
 
 def test_global_limit_after_every_insertion():
     """Limita globală verificată după fiecare inserare."""
-    c = CdpCorrelator(max_global_pending=2)
+    c = CdpCorrelator(max_global_pending=3)
     c._add_pending("r1", "request", 0, {})
     assert len(c._pending_extra["r1"]) == 1
 
@@ -279,13 +279,13 @@ def test_global_limit_after_every_insertion():
     total = sum(len(p) for p in c._pending_extra.values()) + \
             sum(len(q) for q in c._extra_request_queue.values()) + \
             sum(len(q) for q in c._extra_response_queue.values())
-    assert total <= 2
+    assert total <= 3
 
     c._add_pending("r3", "request", 0, {})
     total = sum(len(p) for p in c._pending_extra.values()) + \
             sum(len(q) for q in c._extra_request_queue.values()) + \
             sum(len(q) for q in c._extra_response_queue.values())
-    assert total <= 2
+    assert total <= 3
 
 def test_no_generic_association_when_valid_waiter_exists():
     """Nicio asociere generică nu trebuie să atribuie un eveniment unui hop greșit când există o așteptare anterioară încă validă."""

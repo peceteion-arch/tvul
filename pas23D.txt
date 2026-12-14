@@ -1,0 +1,129 @@
+PAS 23D — Corectarea limitelor și a asocierii ExtraInfo
+
+Continuă strict PAS23. Nu rescrie arhitectura și nu modifica alte module.
+
+Fișiere permise:
+
+tvtester/engine/cdp.py
+
+tests/test_cdp.py
+
+1. Repară limitele per requestId
+
+Verifică toate punctele în care se adaugă elemente în:
+
+_pending_extra
+
+_extra_request_queue
+
+_extra_response_queue
+
+Aplică limitele după fiecare inserare, nu doar la redirect.
+
+max_pending_per_rid trebuie să fie respectată pentru fiecare structură și pentru totalul asociat unui requestId, conform unei reguli explicite și consecvente.
+
+Nu elimina evenimente deja asociate sloturilor.
+
+2. Repară sloturile response existente
+
+În on_request_will_be_sent():
+
+Când redirectHasExtraInfo=True:
+
+dacă slotul response anterior există și este deschis, fără eveniment, trebuie păstrată posibilitatea de asociere;
+
+nu crea sloturi duplicate;
+
+nu adăuga așteptări duplicate;
+
+dacă slotul are deja ExtraInfo, nu îl redeschide și nu îl adăuga în coadă;
+
+dacă slotul este închis, nu îl considera eligibil.
+
+Verifică și interacțiunea cu on_response_received() și hasExtraInfo.
+
+3. Verifică asocierea între hopuri
+
+Nu presupune că FIFO este o garanție CDP doar pentru că evenimentele au același requestId.
+
+Verifică documentația oficială CDP și implementarea Chromium.
+
+Dacă ordinea ExtraInfo între hopuri consecutive nu poate fi demonstrată:
+
+nu atribui automat evenimentul unui hop pe baza unei presupuneri;
+
+păstrează evenimentul neasociat când există mai multe destinații posibile;
+
+nu transfera Referer, status sau Content-Type către un URL greșit.
+
+Aplică aceeași regulă pentru request și response.
+
+4. Repară evacuarea globală
+
+_enforce_global_limit() trebuie să respecte limita după fiecare inserare.
+
+Evacuarea trebuie să fie deterministă și să țină cont de vechimea intrărilor din toate cele trei structuri, nu să elimine întotdeauna pending înaintea cozilor.
+
+Nu șterge dicționare întregi când este suficientă eliminarea unei singure intrări.
+
+Verifică și ID-urile care există numai în pending sau în cozi.
+
+5. Restaurează și consolidează testele
+
+Compară tests/test_cdp.py cu versiunile anterioare PAS23 și păstrează toate testele relevante.
+
+Adaugă teste care verifică efectiv:
+
+limita per ID la inserarea în fiecare structură;
+
+limita globală după fiecare inserare, inclusiv din cozi;
+
+response slot existent, deschis și fără ExtraInfo la redirect;
+
+response slot existent cu ExtraInfo deja primit;
+
+hasExtraInfo=False;
+
+izolarea între două request ID-uri;
+
+status și Content-Type din response ExtraInfo;
+
+ordine diferită de sosire pentru request și response ExtraInfo;
+
+două redirecturi consecutive;
+
+evenimente întârziate;
+
+lipsa asocierii greșite când există ambiguitate;
+
+forget() și _evict() pentru toate structurile.
+
+Testele trebuie să verifice starea reală din _hops, _slots, _pending_extra, ambele cozi, requests și responses.
+
+Nu folosi teste care introduc direct date în cozi și verifică doar că datele au rămas acolo. Testează metodele reale care gestionează inserarea și evacuarea.
+
+Nu elimina teste pentru a obține rezultate verzi.
+
+6. Verificare
+
+Rulează exact:
+
+pytest tests/test_cdp.py -q
+
+pytest tests/test_candidates.py -q
+
+pytest tests --ignore=tests/test_capture_integration.py -q
+
+Raportează:
+
+funcțiile modificate;
+
+testele păstrate, restaurate și adăugate;
+
+rezultatul exact al fiecărei comenzi;
+
+git diff --stat;
+
+git status --short.
+
+Nu face commit și nu face push. Nu modifica alte module. Nu începe integrarea FFprobe/FFmpeg.
