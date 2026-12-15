@@ -44,7 +44,7 @@ class CdpCorrelator:
       - `_slots[rid]`: câte un slot `request` per hop (creat la
         `requestWillBeSent`) și, când răspunsul poate primi ExtraInfo, un slot
         `response`. Un slot primește cel mult un eveniment. Câmpuri: `kind`,
-        `hop`, `event`, `closed`, `lost`.
+        `hop`, `event`, `closed`, `lost`, `reason`.
       - `_extra_request_queue` / `_extra_response_queue`: waiteri, adică hopuri
         pentru care CDP a confirmat că ExtraInfo va fi sau a fost emis
         (`redirectHasExtraInfo=True`). Un waiter ține cont de un slot deschis.
@@ -56,13 +56,22 @@ class CdpCorrelator:
       alt hop cunoscut fără slot de acel tip (hop în curs, încă fără
       `responseReceived`), (2) nu
       există alt eveniment neasociat de același tip care ar concura pentru el
-      și (3) niciun slot de acel tip nu a fost abandonat prin evacuare. Ordinea
+      și (3) niciun slot de acel tip nu e `lost` (evacuat sau stale). Ordinea
       în coadă NU contează: nu există asociere FIFO. Dacă regula nu e
       îndeplinită, evenimentul rămâne în `_pending_extra`. Neasociatele sunt
       reevaluate când apare sau se închide un slot din motive de protocol
       (`hasExtraInfo=False`, `redirectHasExtraInfo` fals/absent).
-      Un waiter fără slot valid este eliminat, iar evenimentul care a găsit
-      waiterul stale rămâne neasociat (nu e transferat altui slot).
+      Un waiter fără slot valid (slot închis, deja asociat sau lipsă) este
+      eliminat, hopul său este marcat `lost` (motiv "stale"), iar evenimentul
+      care a găsit waiterul rămâne neasociat; nici evenimentele ulterioare sau
+      pending nu mai sunt asociate automat în acel `requestId` pentru tipul
+      respectiv.
+
+    Stări distincte ale unui slot:
+      - închis de protocol: `closed=True`, `lost=False`, fără waiter; hopul nu
+        va primi ExtraInfo și nu blochează asocierea pentru alte hopuri;
+      - asociat: `event` setat; nu se modifică și nu se reutilizează;
+      - pierdut: `lost=True` (`reason` "evicted" sau "stale"); blochează.
 
     Închiderea sloturilor:
       - `hasExtraInfo=False` (responseReceived) închide doar slotul `response`
@@ -120,7 +129,8 @@ class CdpCorrelator:
         return None
 
     def _new_slot(self, rid: str, kind: str, hop: int, closed: bool = False) -> dict[str, Any]:
-        slot = {"kind": kind, "hop": hop, "event": None, "closed": closed, "lost": False}
+        slot = {"kind": kind, "hop": hop, "event": None, "closed": closed,
+                "lost": False, "reason": None}
         self._slots.setdefault(rid, []).append(slot)
         return slot
 
@@ -246,13 +256,30 @@ class CdpCorrelator:
         self._order_remove(rid, kind, hop)
         return True
 
+    def _mark_lost(self, rid: str, kind: str, hop: int, reason: str) -> None:
+        """Marchează hopul ca abandonat (`reason`: "evicted" | "stale").
+
+        Spre deosebire de închiderea de protocol (`closed` fără `lost`), un slot
+        `lost` nu garantează că hopul nu va primi ExtraInfo; cât timp există,
+        asocierea automată pentru `kind` în acest `requestId` este blocată.
+        Slotul lipsă este recreat ca marcaj. Evenimentul asociat nu se modifică.
+        """
+        slot = self._slot(rid, kind, hop)
+        if slot is None:
+            slot = self._new_slot(rid, kind, hop)
+        slot["closed"] = True
+        slot["lost"] = True
+        slot["reason"] = reason
+
     def _purge_stale_waiters(self, rid: str, kind: str) -> bool:
-        """Elimină waiterii fără slot valid. Returnează True dacă a eliminat vreunul."""
+        """Elimină waiterii fără slot valid (închis, deja asociat sau lipsă) și
+        marchează hopul `lost`/"stale". Returnează True dacă a eliminat vreunul."""
         purged = False
         for hop in list(self._queue(kind).get(rid, [])):
             slot = self._slot(rid, kind, hop)
             if slot is None or slot["closed"] or slot["event"] is not None:
                 self._drop_waiter(rid, kind, hop)
+                self._mark_lost(rid, kind, hop, "stale")
                 purged = True
         return purged
 
@@ -290,8 +317,7 @@ class CdpCorrelator:
         if self._drop_waiter(rid, struct, ref):
             slot = self._slot(rid, struct, ref)
             if slot is not None and slot["event"] is None and not slot["closed"]:
-                slot["closed"] = True
-                slot["lost"] = True
+                self._mark_lost(rid, struct, ref, "evicted")
 
     def _rid_total(self, rid: str) -> int:
         return (len(self._pending_extra.get(rid, []))

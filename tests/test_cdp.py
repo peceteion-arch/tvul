@@ -198,6 +198,104 @@ def test_stale_waiter_does_not_transfer_event_to_other_slot():
     assert c._extra_request_queue.get("r1", []) == []
     assert referers(c, "r1") == ["", ""]
     assert len(c._pending_extra["r1"]) == 1
+    s0 = slot(c, "r1", "request", 0)
+    assert s0["lost"] is True and s0["reason"] == "stale"
+    assert [s["hop"] for s in c._open_slots("r1", "request")] == [1]
+
+    sent(obs, "r1", "/c", redirect_from="/b", rhei=False)
+    assert [s["hop"] for s in c._open_slots("r1", "request")] == [2]
+    assert referers(c, "r1") == ["", "", ""]
+    assert len(c._pending_extra["r1"]) == 1
+    req_extra(obs, "r1", "ref2")
+    assert referers(c, "r1") == ["", "", ""]
+    assert len(c._pending_extra["r1"]) == 2
+
+
+def _stale_waiter(kind, how):
+    c, obs = make()
+    two_hops(c, obs)
+    s0 = slot(c, "r1", kind, 0)
+    if how == "closed":
+        s0["closed"] = True
+    elif how == "event":
+        s0["event"] = {"headers": {}}
+    else:
+        c._slots["r1"].remove(s0)
+    if kind == "request":
+        req_extra(obs, "r1", "late")
+    else:
+        resp_extra(obs, "r1", content_type="late/type")
+    return c, obs
+
+
+def test_stale_request_waiter_blocks_later_resolution():
+    for how in ("closed", "event", "missing"):
+        c, obs = _stale_waiter("request", how)
+        assert c._extra_request_queue.get("r1", []) == []
+        assert len(c._pending_extra["r1"]) == 1
+        s0 = slot(c, "r1", "request", 0)
+        assert s0["lost"] is True and s0["reason"] == "stale" and s0["closed"] is True
+        sent(obs, "r1", "/c", redirect_from="/b", rhei=False)
+        assert referers(c, "r1") == ["", "", ""], how
+        assert len(c._pending_extra["r1"]) == 1, how
+        assert [h["response"]["content_type"] for h in c._hops["r1"]] == ["", "", ""]
+
+
+def test_stale_response_waiter_blocks_later_resolution():
+    for how in ("closed", "event", "missing"):
+        c, obs = _stale_waiter("response", how)
+        assert c._extra_response_queue.get("r1", []) == []
+        assert len(c._pending_extra["r1"]) == 1
+        s0 = slot(c, "r1", "response", 0)
+        assert s0["lost"] is True and s0["reason"] == "stale" and s0["closed"] is True
+        received(obs, "r1", "/b", has_extra=True)
+        assert [h["response"]["content_type"] for h in c._hops["r1"]] == ["", ""], how
+        assert len(c._pending_extra["r1"]) == 1, how
+        resp_extra(obs, "r1", content_type="later/type")
+        assert [h["response"]["content_type"] for h in c._hops["r1"]] == ["", ""], how
+        assert len(c._pending_extra["r1"]) == 2, how
+
+
+def test_stale_request_waiter_does_not_block_response_kind():
+    c, obs = _stale_waiter("request", "closed")
+    received(obs, "r1", "/b", has_extra=False)
+    resp_extra(obs, "r1", content_type="text/html")
+    assert c._hops["r1"][0]["response"]["content_type"] == "text/html"
+
+
+def test_normal_closure_does_not_block_later_hop_request_extra():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    sent(obs, "r1", "/b", redirect_from="/a", rhei=False)
+    assert slot(c, "r1", "request", 0)["closed"] is True
+    assert slot(c, "r1", "request", 0)["lost"] is False
+    req_extra(obs, "r1", "ref1")
+    assert referers(c, "r1") == ["", "ref1"]
+
+
+def test_normal_response_closure_does_not_block_later_hop_response_extra():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    sent(obs, "r1", "/b", redirect_from="/a", rhei=False)
+    received(obs, "r1", "/b", has_extra=True)
+    assert slot(c, "r1", "response", 0)["closed"] is True
+    assert slot(c, "r1", "response", 0)["lost"] is False
+    resp_extra(obs, "r1", content_type="video/mp4")
+    assert c._hops["r1"][0]["response"]["content_type"] == ""
+    assert c._hops["r1"][1]["response"]["content_type"] == "video/mp4"
+
+
+def test_response_has_extra_info_false_on_earlier_hop_does_not_block_later_hop():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    received(obs, "r1", "/a", has_extra=False)
+    sent(obs, "r1", "/b", redirect_from="/a", rhei=True)
+    received(obs, "r1", "/b", has_extra=True)
+    assert slot(c, "r1", "response", 0)["closed"] is True
+    assert slot(c, "r1", "response", 0)["lost"] is False
+    resp_extra(obs, "r1", content_type="video/mp4")
+    assert c._hops["r1"][1]["response"]["content_type"] == "video/mp4"
+    assert c._hops["r1"][0]["response"]["content_type"] == ""
 
 
 def test_second_event_does_not_overwrite_associated_slot():
