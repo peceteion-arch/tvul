@@ -97,30 +97,40 @@ def test_request_extra_for_hop0_after_redirect_is_ambiguous():
     assert len(c._pending_extra["r1"]) == 1
 
 
-def test_late_request_extra_resolved_when_other_hop_has_no_extra_info():
+def test_response_has_extra_info_false_does_not_attribute_late_request_extra():
     c, obs = make()
     two_hops(c, obs)
     req_extra(obs, "r1", "late")
     received(obs, "r1", "/b", has_extra=False)
-    assert referers(c, "r1") == ["late", ""]
-    assert "r1" not in c._pending_extra
+    assert slot(c, "r1", "request", 0)["closed"] is False
+    assert slot(c, "r1", "request", 1)["closed"] is False
+    assert referers(c, "r1") == ["", ""]
+    assert len(c._pending_extra["r1"]) == 1
+    assert c._extra_request_queue["r1"] == [0]
 
 
-def test_response_extra_for_hop0_after_redirect():
+def test_response_extra_for_hop0_after_redirect_waits_for_current_hop():
     c, obs = make()
     two_hops(c, obs)
     resp_extra(obs, "r1", content_type="text/html")
+    assert c._hops["r1"][0]["response"]["content_type"] == ""
+    assert len(c._pending_extra["r1"]) == 1
+    received(obs, "r1", "/b", has_extra=False)
     assert c._hops["r1"][0]["response"]["content_type"] == "text/html"
     assert c._hops["r1"][1]["response"]["content_type"] == ""
     assert c.responses["r1"]["content_type"] == ""
+    assert "r1" not in c._pending_extra
 
 
-def test_response_extra_before_redirect_associated_to_hop0():
+def test_response_extra_before_redirect_is_kept_until_unambiguous():
     c, obs = make()
     sent(obs, "r1", "/a")
     resp_extra(obs, "r1", content_type="image/png")
     assert len(c._pending_extra["r1"]) == 1
     sent(obs, "r1", "/b", redirect_from="/a", rhei=True)
+    assert c._hops["r1"][0]["response"]["content_type"] == ""
+    assert len(c._pending_extra["r1"]) == 1
+    received(obs, "r1", "/b", has_extra=False)
     assert c._hops["r1"][0]["response"]["content_type"] == "image/png"
     assert "r1" not in c._pending_extra
 
@@ -129,10 +139,13 @@ def test_request_and_response_extra_in_different_order():
     c, obs = make()
     two_hops(c, obs)
     resp_extra(obs, "r1", content_type="text/html")
-    received(obs, "r1", "/b", has_extra=False)
     req_extra(obs, "r1", "ref0")
+    assert referers(c, "r1") == ["", ""]
+    received(obs, "r1", "/b", has_extra=False)
     assert c._hops["r1"][0]["response"]["content_type"] == "text/html"
-    assert referers(c, "r1") == ["ref0", ""]
+    assert referers(c, "r1") == ["", ""]
+    assert len(c._pending_extra["r1"]) == 1
+    assert c._pending_extra["r1"][0]["kind"] == "request"
 
 
 def test_no_duplicate_request_waiter_when_hop0_already_has_extra():
@@ -226,24 +239,103 @@ def test_response_slot_already_closed_not_reopened():
     received(obs, "r1", "/a", has_extra=False)
     assert slot(c, "r1", "response", 0)["closed"] is True
 
+    received(obs, "r1", "/a", has_extra=True)
+    assert slot(c, "r1", "response", 0)["closed"] is True
+
     sent(obs, "r1", "/b", redirect_from="/a", rhei=True)
     assert slot(c, "r1", "response", 0)["closed"] is True
     assert c._extra_response_queue.get("r1", []) == []
 
-    received(obs, "r1", "/a", has_extra=True)
-    assert slot(c, "r1", "response", 0)["closed"] is True
 
-
-def test_has_extra_info_false_closes_both_slots_of_hop():
+def test_response_has_extra_info_false_closes_only_response_slot():
     c, obs = make()
     sent(obs, "r1", "/a")
     received(obs, "r1", "/a", has_extra=False)
-    assert slot(c, "r1", "request", 0)["closed"] is True
     assert slot(c, "r1", "response", 0)["closed"] is True
-    req_extra(obs, "r1", "x")
+    assert slot(c, "r1", "request", 0)["closed"] is False
     resp_extra(obs, "r1", content_type="text/html")
-    assert referers(c, "r1") == [""]
+    assert c._hops["r1"][0]["response"]["content_type"] == ""
+    assert len(c._pending_extra["r1"]) == 1
+    req_extra(obs, "r1", "ref0")
+    assert referers(c, "r1") == ["ref0"]
+    assert slot(c, "r1", "request", 0)["event"] is not None
+
+
+def test_response_has_extra_info_false_drops_only_response_waiter():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    sent(obs, "r1", "/b", redirect_from="/a", rhei=True)
+    sent(obs, "r1", "/c", redirect_from="/b", rhei=True)
+    received(obs, "r1", "/c", has_extra=False)
+    assert c._extra_response_queue["r1"] == [0, 1]
+    assert c._extra_request_queue["r1"] == [0, 1]
+    assert slot(c, "r1", "response", 2)["closed"] is True
+    assert slot(c, "r1", "request", 2)["closed"] is False
+
+
+def test_response_has_extra_info_false_keeps_associated_events():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    received(obs, "r1", "/a", has_extra=True)
+    req_extra(obs, "r1", "ref0")
+    resp_extra(obs, "r1", content_type="video/mp4", status=200)
+    received(obs, "r1", "/a", has_extra=False)
+    assert slot(c, "r1", "request", 0)["event"]["headers"]["Referer"] == "ref0"
+    assert slot(c, "r1", "response", 0)["event"]["headers"]["Content-Type"] == "video/mp4"
+    assert referers(c, "r1") == ["ref0"]
+    assert c._hops["r1"][0]["response"]["content_type"] == "video/mp4"
+
+
+def test_request_extra_after_response_has_extra_info_false_single_hop():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    received(obs, "r1", "/a", has_extra=False)
+    req_extra(obs, "r1", "ref0")
+    assert referers(c, "r1") == ["ref0"]
+
+
+def test_request_and_response_extra_are_handled_independently():
+    c, obs = make()
+    two_hops(c, obs)
+    req_extra(obs, "r1", "ref")
+    resp_extra(obs, "r1", content_type="text/html")
     assert len(c._pending_extra["r1"]) == 2
+    received(obs, "r1", "/b", has_extra=False)
+    kinds = sorted(p["kind"] for p in c._pending_extra["r1"])
+    assert kinds == ["request"]
+    assert c._hops["r1"][0]["response"]["content_type"] == "text/html"
+    assert referers(c, "r1") == ["", ""]
+
+
+def test_redirect_false_closes_hop_and_keeps_pending_request_extra_unassociated():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    sent(obs, "r1", "/b", redirect_from="/a", rhei=True)
+    req_extra(obs, "r1", "late")
+    sent(obs, "r1", "/c", redirect_from="/b", rhei=False)
+    assert slot(c, "r1", "request", 1)["closed"] is True
+    assert slot(c, "r1", "response", 1)["closed"] is True
+    assert referers(c, "r1") == ["", "", ""]
+    assert len(c._pending_extra["r1"]) == 1
+
+
+def test_redirect_true_keeps_both_slots_open_for_previous_hop():
+    c, obs = make()
+    two_hops(c, obs)
+    assert slot(c, "r1", "request", 0)["closed"] is False
+    assert slot(c, "r1", "response", 0)["closed"] is False
+
+
+def test_ambiguous_pending_stays_unassociated_after_response_closure():
+    c, obs = make()
+    sent(obs, "r1", "/a")
+    sent(obs, "r1", "/b", redirect_from="/a", rhei=True)
+    sent(obs, "r1", "/c", redirect_from="/b", rhei=True)
+    resp_extra(obs, "r1", content_type="a/a")
+    resp_extra(obs, "r1", content_type="b/b")
+    received(obs, "r1", "/c", has_extra=False)
+    assert len(c._pending_extra["r1"]) == 2
+    assert [h["response"]["content_type"] for h in c._hops["r1"]] == ["", "", ""]
 
 
 def test_redirect_with_extra_info_creates_one_slot_and_waiter_per_kind():
@@ -335,20 +427,15 @@ def test_per_id_eviction_removes_oldest_across_structures():
 
 
 def test_evicted_waiter_closes_slot_and_blocks_generic_association():
-    c = CdpCorrelator(max_pending_per_rid=2)
+    c = CdpCorrelator(max_pending_per_rid=1)
     obs = CdpObserver(c)
     two_hops(c, obs)
-    sent(obs, "r1", "/c", redirect_from="/b", rhei=True)
     s0 = slot(c, "r1", "request", 0)
     assert s0["closed"] is True and s0["lost"] is True
     assert s0["event"] is None
-    open_req = [s["hop"] for s in c._open_slots("r1", "request")]
-    assert open_req == [1, 2]
-
-    received(obs, "r1", "/c", has_extra=False)
     assert [s["hop"] for s in c._open_slots("r1", "request")] == [1]
     req_extra(obs, "r1", "who-knows")
-    assert referers(c, "r1") == ["", "", ""]
+    assert referers(c, "r1") == ["", ""]
     assert len(c._pending_extra["r1"]) == 1
 
 

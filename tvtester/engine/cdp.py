@@ -52,7 +52,9 @@ class CdpCorrelator:
 
     Regula de asociere (aceeași pentru request și response):
       Un ExtraInfo este asociat unui slot doar dacă (1) există exact un slot
-      deschis, fără eveniment, de tipul respectiv în acel `requestId`, (2) nu
+      deschis, fără eveniment, de tipul respectiv în acel `requestId` și niciun
+      alt hop cunoscut fără slot de acel tip (hop în curs, încă fără
+      `responseReceived`), (2) nu
       există alt eveniment neasociat de același tip care ar concura pentru el
       și (3) niciun slot de acel tip nu a fost abandonat prin evacuare. Ordinea
       în coadă NU contează: nu există asociere FIFO. Dacă regula nu e
@@ -63,8 +65,10 @@ class CdpCorrelator:
       waiterul stale rămâne neasociat (nu e transferat altui slot).
 
     Închiderea sloturilor:
-      - `hasExtraInfo=False` (responseReceived) sau `redirectHasExtraInfo`
-        diferit de True închide ambele sloturi ale hopului respectiv.
+      - `hasExtraInfo=False` (responseReceived) închide doar slotul `response`
+        al hopului curent; slotul `request` rămâne deschis.
+      - `redirectHasExtraInfo` diferit de True închide ambele sloturi ale
+        hopului anterior redirectului; True le păstrează deschise ca waiteri.
       - Un slot închis nu se redeschide. Un eveniment deja asociat nu se
         modifică și nu se mută.
 
@@ -125,11 +129,20 @@ class CdpCorrelator:
                 if s["kind"] == kind and s["event"] is None and not s["closed"]]
 
     def _unique_open_slot(self, rid: str, kind: str) -> dict[str, Any] | None:
-        """Slotul unic eligibil, sau None dacă asocierea ar fi ambiguă."""
+        """Slotul unic posibil pentru un ExtraInfo, sau None dacă e ambiguu.
+
+        Candidați: sloturile deschise fără eveniment și hopurile cunoscute care
+        nu au încă slot de acel tip (hop în curs, fără `responseReceived`):
+        un astfel de hop poate primi ExtraInfo înaintea evenimentului principal.
+        """
         if any(s["kind"] == kind and s["lost"] for s in self._slots.get(rid, [])):
             return None
         open_slots = self._open_slots(rid, kind)
-        return open_slots[0] if len(open_slots) == 1 else None
+        undecided = sum(1 for h in range(len(self._hops.get(rid, [])))
+                        if self._slot(rid, kind, h) is None)
+        if len(open_slots) == 1 and undecided == 0:
+            return open_slots[0]
+        return None
 
     def _touch(self, rid: str) -> None:
         self._seen.setdefault(rid, None)
@@ -243,13 +256,20 @@ class CdpCorrelator:
                 purged = True
         return purged
 
+    def _close_slot(self, rid: str, kind: str, hop: int) -> None:
+        """Închide slotul `kind` al hopului (îl creează închis dacă lipsește) și
+        elimină doar waiterul corespunzător. Un eveniment asociat rămâne."""
+        s = self._slot(rid, kind, hop)
+        if s is None:
+            s = self._new_slot(rid, kind, hop)
+        s["closed"] = True
+        self._drop_waiter(rid, kind, hop)
+
     def _close_hop(self, rid: str, hop: int) -> None:
-        """Închidere din motive de protocol: nu va mai veni ExtraInfo pentru hop."""
-        for s in self._slots.get(rid, []):
-            if s["hop"] == hop:
-                s["closed"] = True
-        self._drop_waiter(rid, "request", hop)
-        self._drop_waiter(rid, "response", hop)
+        """Închide ambele sloturi ale hopului anterior unui redirect fără
+        `redirectHasExtraInfo=True`."""
+        self._close_slot(rid, "request", hop)
+        self._close_slot(rid, "response", hop)
 
     def _expect(self, rid: str, kind: str, hop: int) -> None:
         """CDP a confirmat ExtraInfo pentru hop: slot deschis + waiter. Nu redeschide."""
@@ -405,9 +425,9 @@ class CdpCorrelator:
             if self._slot(rid, "response", cur) is None:
                 self._new_slot(rid, "response", cur)
             if event.get("hasExtraInfo") is False:
-                self._close_hop(rid, cur)
+                self._close_slot(rid, "response", cur)
             self._reapply_response_extra(rid, cur)
-            self._resolve_all(rid)
+            self._resolve(rid, "response")
         self._sync_current_state(rid)
         return self.build_meta(rid)
 
