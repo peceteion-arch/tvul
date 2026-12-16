@@ -125,6 +125,10 @@ USE_CDP_OBSERVER = True
 # Verificarea în fundal a candidaților cu FFprobe/FFmpeg.
 VERIFY_CANDIDATES = True
 PROBE_WORKERS = 2   # verificări simultane, pentru toate capturile la un loc
+# O verificare poate dura 35 s (15 FFprobe + 20 FFmpeg). 5 pe captură = cel mult ~90 s
+# cu 2 workeri; 20 în total (în lucru + în așteptare) = o coadă de cel mult ~6 minute.
+MAX_PROBES_PER_CAPTURE = 5
+MAX_PENDING_PROBES = 20
 XHR_FETCH_SKIP_RE = re.compile(
     r"google|gstatic|doubleclick|googletagmanager|analytics|adsystem|prebid|rubicon|pubmatic|criteo|openx|tiktokcdn",
     re.IGNORECASE,

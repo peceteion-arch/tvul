@@ -296,20 +296,21 @@ def probe_candidate(
     probe_timeout: float = DEFAULT_PROBE_TIMEOUT_S,
     decode_timeout: float = DEFAULT_DECODE_TIMEOUT_S,
     sample_seconds: float = MAX_SAMPLE_SECONDS,
+    runner=None,
 ) -> MediaProbeResult:
     """Verifică dacă `candidate` este media reală (FFprobe, apoi FFmpeg).
 
     Nu ridică excepții pentru erori de execuție: le raportează ca `UNKNOWN`.
     """
     result = _probe(candidate, ffprobe_path, ffmpeg_path, probe_timeout,
-                    decode_timeout, sample_seconds)
+                    decode_timeout, sample_seconds, runner or _run)
     log.debug("media_probe %s -> %s%s", _safe_url(candidate.url), result.status.value,
               f" ({result.reason})" if result.reason else "")
     return result
 
 
 def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout: float,
-           decode_timeout: float, sample_seconds: float) -> MediaProbeResult:
+           decode_timeout: float, sample_seconds: float, run) -> MediaProbeResult:
     url = candidate.url or ""
     referer = _clean(candidate.referer or "")
 
@@ -338,7 +339,7 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
     if not ffprobe:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffprobe_not_found")
     try:
-        proc = _run(_ffprobe_cmd(ffprobe, url, referer), probe_timeout)
+        proc = run(_ffprobe_cmd(ffprobe, url, referer), probe_timeout)
     except subprocess.TimeoutExpired:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffprobe_timeout")
     except FileNotFoundError:
@@ -366,7 +367,7 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffmpeg_not_found", **info)
     sample_s = min(max(float(sample_seconds), 0.1), MAX_SAMPLE_SECONDS)
     try:
-        dec = _run(_ffmpeg_cmd(ffmpeg, url, referer, has_video, has_audio, sample_s),
+        dec = run(_ffmpeg_cmd(ffmpeg, url, referer, has_video, has_audio, sample_s),
                    decode_timeout)
     except subprocess.TimeoutExpired:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffmpeg_timeout", **info)

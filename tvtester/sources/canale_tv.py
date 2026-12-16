@@ -7,7 +7,9 @@ Pentru un site nou: creează un fișier asemănător în `sources/`, cu o clasă
 from __future__ import annotations
 
 import asyncio
+import itertools
 import random
+from functools import partial
 from urllib.parse import urlparse
 
 from playwright.async_api import Error as PlaywrightError
@@ -33,10 +35,13 @@ from ..engine.capture import (
 )
 from ..engine.cdp import CdpObserver
 from ..engine.candidates import mask_url
-from ..engine.verification import CandidateVerifier
 from ..js import JS_OPEN_IFRAME, JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
 from ..models import Channel, Kind
 from ..util import first_line, is_http_url
+
+
+# Ordinea capturilor verificate: un rezultat întârziat nu suprascrie o captură mai nouă.
+_CAPTURE_IDS = itertools.count(1)
 
 
 class CanaleTvMixin:
@@ -155,7 +160,7 @@ class CanaleTvMixin:
             # URL-urile sunt mascate în mesajul de log (cerința 5, pas4);
             # `url_full` din `data` păstrează URL-ul original pentru validare.
             cands = self._candidate_dicts(capture)
-            self._verify_candidates(capture, cands)
+            self._verify_candidates(capture, cands, channel_url)
             if cands:
                 self._emit(
                     Kind.CANDIDATES,
@@ -230,17 +235,32 @@ class CanaleTvMixin:
             })
         return out
 
-    def _verify_candidates(self, capture: Capture, cands: list[dict]) -> None:
+    def _verify_candidates(self, capture: Capture, cands: list[dict], channel_url: str) -> None:
         """Pornește verificarea în fundal, fără să aștepte rezultatele.
 
-        Fiecare dict primește `probe`: un `concurrent.futures.Future` cu
-        `VerifiedCandidate` (candidatul original + `MediaProbeResult`).
+        Fiecare dict primește `probe` (Future cu `VerifiedCandidate`), iar fiecare
+        rezultat ajunge și în coada de evenimente, ca `CANDIDATE_RESULT`.
         """
-        if not VERIFY_CANDIDATES or self._probe_pool is None or self._closing:
+        if not VERIFY_CANDIDATES or self._verification is None or self._closing:
             return
-        futures = CandidateVerifier(self._probe_pool).submit(capture.candidates)
+        futures = self._verification.submit(capture.candidates)
+        capture_id = next(_CAPTURE_IDS)
         for item in cands:
             item["probe"] = futures[item["url_full"]]
+            item["probe"].add_done_callback(
+                partial(self._emit_probe_result, channel_url, capture_id)
+            )
+
+    def _emit_probe_result(self, channel_url: str, capture_id: int, future) -> None:
+        if future.cancelled() or self._closing:
+            return
+        verified = future.result()
+        if verified.result.reason == "cancelled":
+            return
+        self._emit(
+            Kind.CANDIDATE_RESULT,
+            data={"channel_url": channel_url, "capture_id": capture_id, "verified": verified},
+        )
 
     @staticmethod
     def _candidate_message(cands: list[dict]) -> str:
@@ -299,7 +319,7 @@ class CanaleTvMixin:
         # alegea (FFprobe). NU se suprascrie URL-ul din catalog aici — doar se raportează.
         # `url` e mascat la log; `url_full` e URL-ul original pentru validare.
         result["candidates"] = self._candidate_dicts(capture)
-        self._verify_candidates(capture, result["candidates"])
+        self._verify_candidates(capture, result["candidates"], channel_url)
         return result
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:

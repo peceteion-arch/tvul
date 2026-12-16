@@ -9,6 +9,7 @@ from tkinter import messagebox
 from ...catalog.entries import ST_OK, NEEDS_REFRESH, CatalogEntry
 from ...catalog.store import make_key
 from ...config import MAIN_URL, USE_EXTENSIONS
+from ...engine.verification import VerifiedCandidate
 from ...models import Channel, Event, Kind
 from ...util import humanize_age, is_http_url, shorten
 from ..theme import bs, style_listbox, style_text, ttk
@@ -24,6 +25,8 @@ class EmbedTab(BaseTab):
         self.visible: list[Channel] = []
         self.streams: list[dict[str, str]] = []
         self.active_channel: Channel | None = None
+        # pagina embed -> (id-ul capturii, {url original: candidat verificat})
+        self._verified: dict[str, tuple[int, dict[str, VerifiedCandidate]]] = {}
         self.restart_button: ttk.Button | None = None
 
     # --------------------------------------------------------
@@ -291,7 +294,26 @@ class EmbedTab(BaseTab):
                 self._on_stream(event.data)
             return False  # rămâne și în log
 
+        if event.kind == Kind.CANDIDATE_RESULT and isinstance(event.data, dict):
+            self._on_candidate_result(event.data)
+            return True  # date pentru pașii următori, nu mesaj de log
+
         return False
+
+    def _on_candidate_result(self, data: dict) -> None:
+        channel_url, capture_id = data["channel_url"], data["capture_id"]
+        current_id, results = self._verified.get(channel_url, (0, {}))
+        if capture_id < current_id:
+            return  # rezultat întârziat dintr-o captură mai veche
+        if capture_id > current_id:
+            results = {}
+        verified: VerifiedCandidate = data["verified"]
+        results[verified.candidate.url] = verified
+        self._verified[channel_url] = (capture_id, results)
+
+    def verified_candidates(self, channel_url: str) -> list[VerifiedCandidate]:
+        """Rezultatele ultimei capturi verificate pentru pagina embed (în ordinea sosirii)."""
+        return list(self._verified.get(channel_url, (0, {}))[1].values())
 
     def _on_stream(self, data: dict[str, str]) -> None:
         self.streams.append(data)

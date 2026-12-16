@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from playwright.async_api import Error as PlaywrightError
@@ -17,13 +16,13 @@ from ..config import (
     MAIN_URL,
     MAX_REPEATS,
     PAGE_TIMEOUT_MS,
-    PROBE_WORKERS,
     PROFILE_DIR,
     USE_EXTENSIONS,
     VIEWPORT,
 )
 from ..models import BrowserNotRunning, Event, Kind
 from ..util import find_chrome, first_line, is_http_url, shorten
+from .verification import VerificationService
 
 
 class BrowserCore:
@@ -46,7 +45,7 @@ class BrowserCore:
         self._playwright = None
         self._context = None
         self._page: Page | None = None
-        self._probe_pool: ThreadPoolExecutor | None = None
+        self._verification: VerificationService | None = None
         self._main_url = MAIN_URL
         self._closing = False
         self._startup_task: asyncio.Task | None = None
@@ -121,6 +120,7 @@ class BrowserCore:
     def stop(self) -> None:
         """Cere oprirea; închiderea efectivă se face în thread-ul engine."""
         self._stop_requested.set()
+        self._close_verification()  # imediat, chiar dacă oprirea Chrome durează
 
         loop = self._loop
         if loop is not None and self._ready.is_set():
@@ -128,6 +128,12 @@ class BrowserCore:
                 loop.call_soon_threadsafe(loop.stop)
             except RuntimeError:
                 pass  # loop-ul este deja închis
+
+    def _close_verification(self) -> None:
+        """Thread-safe și neblocant."""
+        service = self._verification
+        if service is not None:
+            service.close()
 
     def submit(self, coroutine):
         """Trimite o corutină în thread-ul engine-ului."""
@@ -187,9 +193,9 @@ class BrowserCore:
             self._emit(Kind.STOPPED)
 
     async def _launch(self, start_url: str) -> None:
-        self._probe_pool = ThreadPoolExecutor(
-            max_workers=PROBE_WORKERS, thread_name_prefix="media-probe"
-        )
+        self._verification = VerificationService()
+        if self._stop_requested.is_set():  # stop() cerut înainte de creare
+            self._verification.close()
         chrome = find_chrome()
         first_run = not PROFILE_DIR.exists()
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -252,10 +258,7 @@ class BrowserCore:
     async def _shutdown(self) -> None:
         self._closing = True
 
-        # Verificările neîncepute se anulează; cele în curs se termină la timeout.
-        if self._probe_pool is not None:
-            self._probe_pool.shutdown(wait=False, cancel_futures=True)
-            self._probe_pool = None
+        self._close_verification()
 
         current = asyncio.current_task()
         pending = [t for t in asyncio.all_tasks() if t is not current]
