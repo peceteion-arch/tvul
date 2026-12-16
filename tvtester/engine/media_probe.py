@@ -385,10 +385,9 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
             return MediaProbeResult(ProbeStatus.UNKNOWN, reason="network_error",
                                     detail=detail, **info)
         # empty_output_stream or empty_output in stderr means no data was produced
-        # even when exit code is 0
         if re.search(r"empty_output(?:_stream)?", full_stderr, re.IGNORECASE):
-            return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
-                                    detail=detail, **info)
+            return MediaProbeResult(ProbeStatus.UNKNOWN, decode_ok=False,
+                                    reason="no_decode_output", detail=detail, **info)
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
                                 reason="decode_failed", detail=detail, **info)
     # --- Exit code 0 ---

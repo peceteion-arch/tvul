@@ -570,6 +570,23 @@ def test_ssl_certificate_error_is_unknown(fake):
     assert r.reason == "network_error"
 
 
+def test_ffmpeg_nonzero_exit_with_empty_output_stream_is_unknown(fake):
+    """FFmpeg exits non-zero and stderr contains empty_output_stream.
+
+    This must produce UNKNOWN / no_decode_output / decode_ok=False,
+    with FFprobe info preserved — not INVALID and not network_error.
+    """
+    fake(decode=proc(1, "", "empty_output_stream: no data produced for stream 1"))
+    r = run()
+    # All three values explicitly checked
+    assert r.status is ProbeStatus.UNKNOWN, f"expected UNKNOWN, got {r.status}"
+    assert r.reason == "no_decode_output", f"expected no_decode_output, got {r.reason}"
+    assert r.decode_ok is False, f"expected decode_ok=False, got {r.decode_ok}"
+    # FFprobe info preserved
+    assert r.has_video and r.has_audio
+
+
+
 def test_http_403_with_generic_trailing_line_is_unknown(fake):
     """HTTP 403 in stderr followed by a generic error line → UNKNOWN."""
     fake(decode=proc(1, "", "HTTP 403 Forbidden\nError opening input stream"))

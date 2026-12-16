@@ -1,0 +1,44 @@
+Acționează strict asupra defectului rămas la auditul PAS24C.
+
+Fișier permis:
+
+    tvtester/engine/media_probe.py
+
+    tests/test_media_probe.py
+
+    În _probe(), ramura dec.returncode != 0 care detectează empty_output sau empty_output_stream trebuie să returneze:
+
+        ProbeStatus.UNKNOWN
+
+        reason="no_decode_output"
+
+        decode_ok=False
+
+        informațiile FFprobe păstrate în rezultat.
+
+    Adaugă un test în care FFmpeg returnează un cod diferit de zero și stderr conține empty_output_stream. Verifică explicit toate cele trei valori: status, reason, decode_ok.
+
+    Păstrează comportamentul existent pentru:
+
+        erori de rețea/TLS: UNKNOWN;
+
+        erori reale de decodare: INVALID;
+
+        decodare reușită: statusul corespunzător.
+
+Limite stricte:
+
+    Nu modifica alte fișiere.
+
+    Nu modifica CDP, CandidateCollector, Chrome, UI sau catalogul.
+
+    Nu face refactorizări.
+
+    Nu crea, șterge sau modifica fișiere .txt.
+
+    Nu face commit și nu face push.
+
+Rulează efectiv:
+pytest tests/test_media_probe.py -q
+
+pytest tests/test_candidates.py tests/test_cdp.py -q
