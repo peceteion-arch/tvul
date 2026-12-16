@@ -191,30 +191,37 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, **kwargs)
 
 
+_HTTP_STATUS_RE = re.compile(
+    # Explicit local patterns: "HTTP error 403", "HTTP 403", "Server returned 403",
+    # "status code 404", etc.
+    r"(?:http\s*(?:error\s*)?|server\s+(?:returned|sent|response)\s*|status\s*(?:code\s*)?)"
+    r"\s*[:\s]?\s*"
+    r"(401|403|404|410|418|429|500|501|502|503|504|505)\b",
+    re.IGNORECASE,
+)
+
 def _is_network_error(full_stderr: str, url: str) -> bool:
-    """Detect network-level errors (HTTP status, TLS, timeout) in the full stderr text.
+    """Detect network-level errors (HTTP status, TLS/SSL, timeout) in full stderr.
 
-    Uses context-specific HTTP status detection to avoid false positives
-    from unrelated numbers (e.g., "403" appearing in a non-HTTP context).
+    Uses local explicit patterns only — a bare number 403 in an unrelated
+    decode message will not trigger this.
     """
-    err_lower = (full_stderr or "").lower()
+    text = full_stderr or ""
 
-    # --- Explicit HTTP status patterns in error context ---
-    # FFmpeg prints HTTP errors like: "Server returned 403 Forbidden" or
-    # "http://host... returned 403" or "HTTP error 403"
-    for code in ("401", "403", "404", "410", "418", "429",
-                 "500", "501", "502", "503", "504", "505"):
-        # Match in HTTP-specific context only, not arbitrary numbers
-        if re.search(r"(?:http|server|response|status).*\b" + code + r"\b",
-                     err_lower, re.IGNORECASE):
-            return True
+    # --- Explicit HTTP status in a local context (same phrase) ---
+    if _HTTP_STATUS_RE.search(text):
+        return True
 
-    # --- Connection / TLS / timeout patterns ---
+    # --- Connection / TLS / SSL / timeout patterns ---
     for q in ("connection refused", "con refused", "connect failed",
               "timed out", "timeout", "read error", "temporary failure",
               "certificate verify failed", "tls handshake", "tlsv1",
-              "could not connect"):
-        if q in err_lower:
+              "could not connect",
+              # SSL/TCrypt explicit patterns
+              "ssl routines", "ssl handshake", "ssl error",
+              "tls error", "tls error code", "ssl certificate",
+              "openssl"):
+        if q in text.lower():
             return True
     return False
 
@@ -385,16 +392,12 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
                                 reason="decode_failed", detail=detail, **info)
     # --- Exit code 0 ---
-    # FFmpeg produced empty output for one or more mapped streams
+    # FFmpeg produced empty output for one or more mapped streams.
+    # Without FFmpeg's per-stream output count we cannot tell which stream
+    # was empty. Return UNKNOWN, not VIDEO_ONLY or AUDIO_ONLY.
     if re.search(r"empty_output(?:_stream)?", full_stderr, re.IGNORECASE):
-        # Determine which stream was empty to set the correct status
-        if has_video and has_audio:
-            # Both mapped but one (or both) produced no data → not VALID
-            return MediaProbeResult(ProbeStatus.VIDEO_ONLY if has_audio else ProbeStatus.AUDIO_ONLY,
-                                    decode_ok=False, reason="no_decode_output",
-                                    detail=err[:_DETAIL_MAX], **info)
-        # Single stream: it had no data → not decodable
-        return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
+        return MediaProbeResult(ProbeStatus.UNKNOWN, decode_ok=False,
+                                reason="no_decode_output",
                                 detail=err[:_DETAIL_MAX], **info)
     if err:
         # Real decoding errors in stderr (exit 0 but warnings present)

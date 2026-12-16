@@ -359,16 +359,18 @@ def test_token_separate_in_error_is_redacted(fake):
 
 
 def test_ffmpeg_exit_zero_but_empty_output_returns_unknown(fake):
-    """Exit code 0 with empty output for both mapped streams → VIDEO_ONLY, not VALID.
+    """Exit code 0 with empty_output_stream → UNKNOWN, not VALID.
 
-    Since has_video=True and has_audio=True, but both streams are empty,
-    the result is VIDEO_ONLY (audio is the one reported as missing), not VALID.
+    When both tracks are mapped but FFmpeg cannot identify which one produced
+    no data, the status must be UNKNOWN — not VIDEO_ONLY or AUDIO_ONLY.
     """
     fake(decode=proc(0, "", "empty_output_stream for all mapped streams"))
     r = run()
-    assert r.status is not ProbeStatus.VALID
+    assert r.status is ProbeStatus.UNKNOWN
     assert r.decode_ok is False
     assert r.reason == "no_decode_output"
+    # FFprobe info is preserved
+    assert r.has_video and r.has_audio
 
 
 def test_http_403_in_ffmpeg_stage_returns_unknown(fake):
@@ -467,21 +469,31 @@ def test_valueerror_from_urlparse_does_not_escape_probe_candidate(monkeypatch):
 
 
 def test_video_decoded_audio_empty_not_valid(fake):
-    """Video decoded but audio stream empty → not VALID."""
+    """FFprobe sees both tracks; FFmpeg empty_output_stream → UNKNOWN, not VALID.
+
+    We cannot identify which specific stream was empty without per-stream
+    counters, so the result is UNKNOWN, not VIDEO_ONLY.
+    """
     fake(decode=proc(0, "", "empty_output_stream for stream #1 (audio)"))
     r = run()
-    assert r.status is not ProbeStatus.VALID
+    assert r.status is ProbeStatus.UNKNOWN
     assert r.decode_ok is False
     assert r.reason == "no_decode_output"
+    # FFprobe info preserved
+    assert r.has_video and r.has_audio
 
 
 def test_audio_decoded_video_empty_not_valid(fake):
-    """Audio decoded but video stream empty → not VALID."""
+    """FFprobe sees both tracks; FFmpeg empty_output_stream → UNKNOWN, not VALID.
+
+    Which stream was empty cannot be determined → UNKNOWN.
+    """
     fake(decode=proc(0, "", "empty_output_stream for stream #0 (video)"))
     r = run()
-    assert r.status is not ProbeStatus.VALID
+    assert r.status is ProbeStatus.UNKNOWN
     assert r.decode_ok is False
     assert r.reason == "no_decode_output"
+    assert r.has_video and r.has_audio
 
 
 def test_both_tracks_decoded_is_valid(fake):
@@ -490,6 +502,72 @@ def test_both_tracks_decoded_is_valid(fake):
     r = run()
     assert r.status is ProbeStatus.VALID
     assert r.decode_ok is True
+
+
+def test_pista_lipsa_identificata_fara_ambiguitate(fake):
+    """Single mapped stream (video-only) with empty_output_stream → UNKNOWN,
+    not VIDEO_ONLY (there is no audio track to report)."""
+    # Only video track; FFmpeg reports empty output for that single stream
+    f = fake(probe=proc(0, probe_json(VIDEO)))
+    f.decode = proc(0, "", "empty_output_stream detected")
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "no_decode_output"
+    assert r.decode_ok is False
+
+
+def test_pista_lipsa_neidentificabila_unknown(fake):
+    """Both tracks mapped, empty_output_stream without which one → UNKNOWN."""
+    fake(decode=proc(0, "", "empty_output_stream"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "no_decode_output"
+
+
+def test_http_403_explicit_is_unknown(fake):
+    """Explicit HTTP error 403 in stderr → UNKNOWN."""
+    fake(decode=proc(1, "", "[http @ 0x1] HTTP error 403 Forbidden"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_http_403_followed_by_generic_line_is_unknown(fake):
+    """HTTP error 403 followed by generic error line → UNKNOWN (network context found)."""
+    fake(decode=proc(1, "", "[http @ 0x1] HTTP error 403\nServer not available"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_http_word_and_403_in_unrelated_contexts_not_network_error(fake):
+    """'HTTP' appears once and '403' appears in an unrelated decode error → INVALID.
+
+    The regex must NOT match across distant lines; the 403 here is a frame number
+    not an HTTP status.
+    """
+    fake(decode=proc(1, "",
+        "Failed to open stream for HTTP request\n"
+        "error while decoding MB 403 of 2000, 15 errors"))
+    r = run()
+    assert r.status is ProbeStatus.INVALID
+    assert r.reason == "decode_failed"
+
+
+def test_ssl_routines_error_is_unknown(fake):
+    """SSL routines error → UNKNOWN."""
+    fake(decode=proc(1, "", "SSL routines: ssl handshake failed"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_ssl_certificate_error_is_unknown(fake):
+    """SSL certificate verify failed → UNKNOWN."""
+    fake(decode=proc(1, "", "SSL certificate verify failed: self-signed cert"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
 
 
 def test_http_403_with_generic_trailing_line_is_unknown(fake):
