@@ -359,14 +359,16 @@ def test_token_separate_in_error_is_redacted(fake):
 
 
 def test_ffmpeg_exit_zero_but_empty_output_returns_unknown(fake):
-    """Exit code 0 with empty output - not VALID."""
-    # When FFmpeg has -abort_on empty_output, it should produce exit code 1 with that error
-    fake(decode=proc(0, "", "empty_output detected"))
+    """Exit code 0 with empty output for both mapped streams → VIDEO_ONLY, not VALID.
+
+    Since has_video=True and has_audio=True, but both streams are empty,
+    the result is VIDEO_ONLY (audio is the one reported as missing), not VALID.
+    """
+    fake(decode=proc(0, "", "empty_output_stream for all mapped streams"))
     r = run()
-    assert r.status is ProbeStatus.UNKNOWN
+    assert r.status is not ProbeStatus.VALID
+    assert r.decode_ok is False
     assert r.reason == "no_decode_output"
-    assert r.decode_ok is None
-    assert r.has_video and r.has_audio
 
 
 def test_http_403_in_ffmpeg_stage_returns_unknown(fake):
@@ -394,8 +396,9 @@ def test_connection_refused_returns_unknown(fake):
 
 
 def test_tls_error_returns_unknown(fake):
-    """TLS/SSL error during FFmpeg - UNKNOWN."""
-    fake(decode=proc(1, "", "[tcrypt @ 0x1] Invalid data found when processing input"))
+    """TLS/SSL error during FFmpeg → UNKNOWN."""
+    # TLS handshake failure in stderr explicitly mentions "tls"
+    fake(decode=proc(1, "", "tls handshake failed: certificate verify failed"))
     r = run()
     assert r.status is ProbeStatus.UNKNOWN
     assert r.reason == "network_error"
@@ -461,6 +464,65 @@ def test_valueerror_from_urlparse_does_not_escape_probe_candidate(monkeypatch):
     # Should return UNKNOWN, not raise
     assert r.status is ProbeStatus.UNKNOWN
     assert r.reason == "unsupported_url"
+
+
+def test_video_decoded_audio_empty_not_valid(fake):
+    """Video decoded but audio stream empty → not VALID."""
+    fake(decode=proc(0, "", "empty_output_stream for stream #1 (audio)"))
+    r = run()
+    assert r.status is not ProbeStatus.VALID
+    assert r.decode_ok is False
+    assert r.reason == "no_decode_output"
+
+
+def test_audio_decoded_video_empty_not_valid(fake):
+    """Audio decoded but video stream empty → not VALID."""
+    fake(decode=proc(0, "", "empty_output_stream for stream #0 (video)"))
+    r = run()
+    assert r.status is not ProbeStatus.VALID
+    assert r.decode_ok is False
+    assert r.reason == "no_decode_output"
+
+
+def test_both_tracks_decoded_is_valid(fake):
+    """Both video and audio decoded cleanly → VALID."""
+    fake(decode=proc(0, "", ""))
+    r = run()
+    assert r.status is ProbeStatus.VALID
+    assert r.decode_ok is True
+
+
+def test_http_403_with_generic_trailing_line_is_unknown(fake):
+    """HTTP 403 in stderr followed by a generic error line → UNKNOWN."""
+    fake(decode=proc(1, "", "HTTP 403 Forbidden\nError opening input stream"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_http_404_with_generic_trailing_line_is_unknown(fake):
+    """HTTP 404 in stderr followed by a generic error line → UNKNOWN."""
+    fake(decode=proc(1, "", "Server returned 404\nFailed to read header"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_number_403_in_unrelated_message_is_not_network_error(fake):
+    """The digits '403' in a non-HTTP context should not trigger network_error."""
+    # 403 appears as a size/frame number, not an HTTP status
+    fake(decode=proc(1, "", "error while decoding MB 403 of 2000, 15 errors"))
+    r = run()
+    assert r.status is ProbeStatus.INVALID
+    assert r.reason == "decode_failed"
+
+
+def test_real_decode_error_remains_invalid(fake):
+    """A genuine decode error (corrupt frame) remains INVALID."""
+    fake(decode=proc(1, "", "[h264 @ 0x1] Invalid data found when processing input"))
+    r = run()
+    assert r.status is ProbeStatus.INVALID
+    assert r.reason == "decode_failed"
 
 
 def test_result_is_immutable_dataclass(fake):

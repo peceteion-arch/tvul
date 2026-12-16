@@ -1,0 +1,79 @@
+Acționează ca un senior Python developer. Corectează strict problemele rămase la auditul PAS24A.
+
+Fișiere permise:
+
+    tvtester/engine/media_probe.py
+
+    tests/test_media_probe.py
+
+Nu modifica alte fișiere.
+1. Confirmarea separată a pistelor
+
+În _ffmpeg_cmd():
+
+    păstrează -abort_on empty_output;
+
+    adaugă și empty_output_stream, dacă este compatibil cu versiunea și maparea FFmpeg folosite;
+
+    verifică faptul că ambele piste mapate produc efectiv date decodate;
+
+    nu declara VALID dacă FFprobe identifică audio și video, dar FFmpeg nu poate confirma decodarea ambelor.
+
+Nu confunda existența pistei în FFprobe cu decodarea ei efectivă.
+2. Clasificarea erorilor de rețea
+
+Corectează _is_network_error() și apelul său:
+
+    analizează întregul stderr relevant, nu doar ultima linie;
+
+    identifică statusurile HTTP numai în contexte explicite de eroare HTTP;
+
+    păstrează UNKNOWN pentru erori HTTP, conexiune refuzată, timeout și TLS;
+
+    păstrează INVALID pentru erori reale de decodare;
+
+    folosește UNKNOWN când clasificarea nu este sigură.
+
+Nu introduce clasificări bazate pe simpla apariție a unor cifre în mesaj.
+3. Teste obligatorii
+
+Adaugă teste comportamentale pentru:
+
+    video decodat, audio fără date: nu poate fi VALID;
+
+    audio decodat, video fără date: nu poate fi VALID;
+
+    ambele piste decodate: VALID;
+
+    HTTP 403 urmat de o linie generică în stderr: UNKNOWN;
+
+    HTTP 404 urmat de o linie generică în stderr: UNKNOWN;
+
+    numărul 403 într-un mesaj fără legătură cu HTTP: nu trebuie clasificat automat ca eroare de rețea;
+
+    erorile reale de decodare rămân INVALID.
+
+Verifică argumentele FFmpeg și comportamentul pentru fiecare pistă. Nu crea teste care doar verifică prezența unor mesaje simulate fără să verifice efectul asupra rezultatului.
+4. Limite stricte
+
+    Nu modifica CDP, CandidateCollector sau capturarea Chrome.
+
+    Nu integra serviciul în UI.
+
+    Nu modifica catalogul sau StreamCandidate.
+
+    Nu introduce retry-uri, workeri sau monitorizare.
+
+    Nu face refactorizări generale.
+
+    Nu șterge și nu modifica alte fișiere.
+
+    Nu face commit și nu face push.
+
+5. Verificare
+
+Rulează efectiv:
+
+pytest tests/test_media_probe.py -q
+
+pytest tests/test_candidates.py tests/test_cdp.py -q

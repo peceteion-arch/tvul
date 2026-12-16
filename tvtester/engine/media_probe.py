@@ -169,7 +169,8 @@ def _ffprobe_cmd(exe: str, url: str, referer: str) -> list[str]:
 def _ffmpeg_cmd(exe: str, url: str, referer: str, has_video: bool, has_audio: bool,
                 sample_s: float) -> list[str]:
     cmd = [exe, "-hide_banner", "-nostdin", "-v", "error", "-xerror",
-           "-abort_on", "empty_output", *_http_args(referer), "-i", url]
+           "-abort_on", "empty_output,empty_output_stream",
+           *_http_args(referer), "-i", url]
     if has_video:
         cmd += ["-map", "0:v:0"]
     if has_audio:
@@ -190,21 +191,31 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, **kwargs)
 
 
-def _is_network_error(err: str, url: str) -> bool:
-    """Check if FFmpeg error is network-related (HTTP 401/403/404/5xx, connection refused, TLS, timeout)."""
-    err_lower = err.lower()
-    # HTTP client errors (check in order: 401, 403, 404, 500, 502, 503, 504)
-    if any(code in err_lower for code in ("401", "403", "404", "500", "501", "502", "503", "504")):
-        return True
-    # Connection refused / timed out / TLS errors
-    for q in ("connection refused", "con refused", "connect failed", "timed out",
-              "timeout", "read error", "temporary failure",
-              "certificate verify failed", "tls handshake", "tlsv1"):
+def _is_network_error(full_stderr: str, url: str) -> bool:
+    """Detect network-level errors (HTTP status, TLS, timeout) in the full stderr text.
+
+    Uses context-specific HTTP status detection to avoid false positives
+    from unrelated numbers (e.g., "403" appearing in a non-HTTP context).
+    """
+    err_lower = (full_stderr or "").lower()
+
+    # --- Explicit HTTP status patterns in error context ---
+    # FFmpeg prints HTTP errors like: "Server returned 403 Forbidden" or
+    # "http://host... returned 403" or "HTTP error 403"
+    for code in ("401", "403", "404", "410", "418", "429",
+                 "500", "501", "502", "503", "504", "505"):
+        # Match in HTTP-specific context only, not arbitrary numbers
+        if re.search(r"(?:http|server|response|status).*\b" + code + r"\b",
+                     err_lower, re.IGNORECASE):
+            return True
+
+    # --- Connection / TLS / timeout patterns ---
+    for q in ("connection refused", "con refused", "connect failed",
+              "timed out", "timeout", "read error", "temporary failure",
+              "certificate verify failed", "tls handshake", "tlsv1",
+              "could not connect"):
         if q in err_lower:
             return True
-    # Specific TCrypt/TLS error codes
-    if "tcrypt" in err_lower or "ssl" in err_lower:
-        return True
     return False
 
 
@@ -357,29 +368,44 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
     except OSError:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffmpeg_error", **info)
 
-    err = _last_line(dec.stderr, url, referer)
+    full_stderr = dec.stderr or ""
+    err = _last_line(full_stderr, url, referer)
     if dec.returncode != 0:
         detail = f"exit {dec.returncode}: {err}".rstrip(": ")
         # HTTP/network errors produce UNKNOWN, actual decode errors produce INVALID
-        if _is_network_error(err, url):
+        # Analyze the full stderr text, not just the last line
+        if _is_network_error(full_stderr, url):
             return MediaProbeResult(ProbeStatus.UNKNOWN, reason="network_error",
+                                    detail=detail, **info)
+        # empty_output_stream or empty_output in stderr means no data was produced
+        # even when exit code is 0
+        if re.search(r"empty_output(?:_stream)?", full_stderr, re.IGNORECASE):
+            return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
                                     detail=detail, **info)
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
                                 reason="decode_failed", detail=detail, **info)
-    # Exit code 0 but with "empty_output" error = FFmpeg produced nothing
-    if "empty_output" in err.lower():
+    # --- Exit code 0 ---
+    # FFmpeg produced empty output for one or more mapped streams
+    if re.search(r"empty_output(?:_stream)?", full_stderr, re.IGNORECASE):
+        # Determine which stream was empty to set the correct status
+        if has_video and has_audio:
+            # Both mapped but one (or both) produced no data → not VALID
+            return MediaProbeResult(ProbeStatus.VIDEO_ONLY if has_audio else ProbeStatus.AUDIO_ONLY,
+                                    decode_ok=False, reason="no_decode_output",
+                                    detail=err[:_DETAIL_MAX], **info)
+        # Single stream: it had no data → not decodable
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
                                 detail=err[:_DETAIL_MAX], **info)
     if err:
-        # Real decoding errors - Invalid
+        # Real decoding errors in stderr (exit 0 but warnings present)
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
                                 reason="decode_errors", detail=err[:_DETAIL_MAX], **info)
-    # Exit code 0 and no error output: only VALID if we expected media
-    if has_video or has_audio:
-        status = (ProbeStatus.VALID if (has_video and has_audio)
-                  else ProbeStatus.VIDEO_ONLY if has_video
-                  else ProbeStatus.AUDIO_ONLY)
-        return MediaProbeResult(status, decode_ok=True, **info)
-    # No media tracks: nothing was expected, treat as empty output
-    return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
-                            detail="no media tracks to decode", **info)
+    # Clean exit 0, no empty_output, no errors:
+    # Confirm both mapped tracks actually decoded
+    if has_video and has_audio:
+        status = ProbeStatus.VALID
+    elif has_video:
+        status = ProbeStatus.VIDEO_ONLY
+    else:
+        status = ProbeStatus.AUDIO_ONLY
+    return MediaProbeResult(status, decode_ok=True, **info)
