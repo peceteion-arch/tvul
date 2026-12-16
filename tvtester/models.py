@@ -22,6 +22,7 @@ class Kind:
     FRAME = "FRAME"
     STREAM = "STREAM"
     CANDIDATES = "CANDIDATES"  # Pas 2: URL-uri alternative descoperite (fără a alege)
+    CANDIDATE_CAPTURE_STARTED = "CANDIDATE_CAPTURE_STARTED"  # rezultatele vechi expiră
     CANDIDATE_RESULT = "CANDIDATE_RESULT"  # rezultatul verificării unui candidat
     READY = "READY"
     STOPPED = "STOPPED"

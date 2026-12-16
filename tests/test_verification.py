@@ -132,7 +132,7 @@ def test_results_are_emitted_with_their_candidate(service, monkeypatch):
     for url in statuses:
         capture._candidates.add(cand(url))
     engine = Engine(service)
-    engine._verify_candidates(capture, engine._candidate_dicts(capture), "https://site.example/ch")
+    engine._verify_candidates(capture, engine._candidate_dicts(capture), "https://site.example/ch", 7)
     events = [engine.events.get(timeout=5) for _ in statuses]
     assert {e.kind for e in events} == {Kind.CANDIDATE_RESULT}
     assert {e.data["channel_url"] for e in events} == {"https://site.example/ch"}
@@ -146,7 +146,7 @@ def test_no_verification_while_closing(service):
     capture = Capture()
     capture._candidates.add(cand())
     dicts = engine._candidate_dicts(capture)
-    engine._verify_candidates(capture, dicts, "https://site.example/ch")
+    engine._verify_candidates(capture, dicts, "https://site.example/ch", 7)
     assert "probe" not in dicts[0]
 
 
@@ -171,9 +171,93 @@ def test_embed_tab_keeps_results_of_latest_capture():
         assert tab.handle_event(Event(Kind.CANDIDATE_RESULT, data={
             "channel_url": page, "capture_id": capture_id, "verified": verified}))
 
+    def start(capture_id):
+        tab.handle_event(Event(Kind.CANDIDATE_CAPTURE_STARTED, data={
+            "channel_url": page, "capture_id": capture_id}))
+
+    start(1)
     send(1, "https://a.example/old.m3u8", ProbeStatus.VALID)
+    start(2)
     send(2, "https://a.example/v.m3u8", ProbeStatus.VIDEO_ONLY)
     send(2, "https://a.example/a.m3u8", ProbeStatus.AUDIO_ONLY)
     send(1, "https://a.example/late.m3u8", ProbeStatus.VALID)
     assert [(v.candidate.url[-6:], v.result.status) for v in tab.verified_candidates(page)] == [
         ("v.m3u8", ProbeStatus.VIDEO_ONLY), ("a.m3u8", ProbeStatus.AUDIO_ONLY)]
+
+
+PAGE = "https://site.example/ch"
+
+
+def embed_tab():
+    pytest.importorskip("tkinter")
+    from tvtester.ui.tabs.embed import EmbedTab
+
+    return EmbedTab(app=None)
+
+
+def started(capture_id, channel_url=PAGE):
+    return Event(Kind.CANDIDATE_CAPTURE_STARTED,
+                 data={"channel_url": channel_url, "capture_id": capture_id})
+
+
+def result(capture_id, url, status=ProbeStatus.VALID):
+    verified = verification.VerifiedCandidate(cand(url), MediaProbeResult(status))
+    return Event(Kind.CANDIDATE_RESULT,
+                 data={"channel_url": PAGE, "capture_id": capture_id, "verified": verified})
+
+
+def urls(tab):
+    return [v.candidate.url for v in tab.verified_candidates(PAGE)]
+
+
+def test_new_capture_without_candidates_clears_old_results(service):
+    tab = embed_tab()
+    tab.handle_event(started(1))
+    tab.handle_event(result(1, "https://a.example/old.m3u8"))
+
+    engine = Engine(service)
+    capture_id = engine._begin_candidate_capture(PAGE)
+    engine._verify_candidates(Capture(), [], PAGE, capture_id)
+    event = engine.events.get_nowait()
+    assert engine.events.empty()
+    tab.handle_event(event)
+    assert urls(tab) == []
+
+
+def test_late_result_is_rejected_after_new_capture_started():
+    tab = embed_tab()
+    tab.handle_event(started(1))
+    tab.handle_event(started(2))
+    tab.handle_event(result(1, "https://a.example/late.m3u8"))
+    assert urls(tab) == []
+    tab.handle_event(result(2, "https://a.example/new.m3u8"))
+    assert urls(tab) == ["https://a.example/new.m3u8"]
+
+
+def test_current_results_and_other_channels_are_independent():
+    tab = embed_tab()
+    tab.handle_event(started(1))
+    tab.handle_event(started(2, "https://site.example/other"))
+    tab.handle_event(result(1, "https://a.example/1.m3u8"))
+    tab.handle_event(result(1, "https://a.example/2.m3u8", ProbeStatus.INVALID))
+    assert [v.result.status for v in tab.verified_candidates(PAGE)] == [
+        ProbeStatus.VALID, ProbeStatus.INVALID]
+
+
+def test_successive_captures_emit_start_before_results(service, monkeypatch):
+    fake_probe(monkeypatch, lambda c: MediaProbeResult(ProbeStatus.VALID))
+    engine = Engine(service)
+    tab = embed_tab()
+    ids = []
+    for name in ("first", "second"):
+        capture = Capture()
+        capture_id = engine._begin_candidate_capture(PAGE)
+        capture._candidates.add(cand(f"https://a.example/{name}.m3u8"))
+        engine._verify_candidates(capture, engine._candidate_dicts(capture), PAGE, capture_id)
+        events = [engine.events.get(timeout=5), engine.events.get(timeout=5)]
+        assert [e.kind for e in events] == [Kind.CANDIDATE_CAPTURE_STARTED, Kind.CANDIDATE_RESULT]
+        for event in events:
+            tab.handle_event(event)
+        ids.append(capture_id)
+        assert urls(tab) == [f"https://a.example/{name}.m3u8"]
+    assert ids[0] < ids[1]

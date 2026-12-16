@@ -294,22 +294,28 @@ class EmbedTab(BaseTab):
                 self._on_stream(event.data)
             return False  # rămâne și în log
 
+        if event.kind == Kind.CANDIDATE_CAPTURE_STARTED and isinstance(event.data, dict):
+            self._on_capture_started(event.data)
+            return True
+
         if event.kind == Kind.CANDIDATE_RESULT and isinstance(event.data, dict):
             self._on_candidate_result(event.data)
             return True  # date pentru pașii următori, nu mesaj de log
 
         return False
 
+    def _on_capture_started(self, data: dict) -> None:
+        channel_url, capture_id = data["channel_url"], data["capture_id"]
+        if capture_id > self._verified.get(channel_url, (0, {}))[0]:
+            self._verified[channel_url] = (capture_id, {})
+
     def _on_candidate_result(self, data: dict) -> None:
         channel_url, capture_id = data["channel_url"], data["capture_id"]
         current_id, results = self._verified.get(channel_url, (0, {}))
-        if capture_id < current_id:
-            return  # rezultat întârziat dintr-o captură mai veche
-        if capture_id > current_id:
-            results = {}
+        if capture_id != current_id:
+            return  # altă captură decât cea curentă
         verified: VerifiedCandidate = data["verified"]
         results[verified.candidate.url] = verified
-        self._verified[channel_url] = (capture_id, results)
 
     def verified_candidates(self, channel_url: str) -> list[VerifiedCandidate]:
         """Rezultatele ultimei capturi verificate pentru pagina embed (în ordinea sosirii)."""

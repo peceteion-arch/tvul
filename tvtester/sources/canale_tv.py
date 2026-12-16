@@ -124,6 +124,7 @@ class CanaleTvMixin:
         # și sesiunea CDP se dezasocierează mereu la final (fără a afecta verdictul
         # playerului deja emis).
         capture = Capture()
+        capture_id = self._begin_candidate_capture(channel_url)
         page.on("response", capture.on_response)
         cdp_attached = False
         try:
@@ -160,7 +161,7 @@ class CanaleTvMixin:
             # URL-urile sunt mascate în mesajul de log (cerința 5, pas4);
             # `url_full` din `data` păstrează URL-ul original pentru validare.
             cands = self._candidate_dicts(capture)
-            self._verify_candidates(capture, cands, channel_url)
+            self._verify_candidates(capture, cands, channel_url, capture_id)
             if cands:
                 self._emit(
                     Kind.CANDIDATES,
@@ -235,7 +236,17 @@ class CanaleTvMixin:
             })
         return out
 
-    def _verify_candidates(self, capture: Capture, cands: list[dict], channel_url: str) -> None:
+    def _begin_candidate_capture(self, channel_url: str) -> int:
+        """Anunță o captură nouă (chiar dacă nu va găsi candidați) și îi dă ID-ul."""
+        capture_id = next(_CAPTURE_IDS)
+        self._emit(
+            Kind.CANDIDATE_CAPTURE_STARTED,
+            data={"channel_url": channel_url, "capture_id": capture_id},
+        )
+        return capture_id
+
+    def _verify_candidates(self, capture: Capture, cands: list[dict], channel_url: str,
+                           capture_id: int) -> None:
         """Pornește verificarea în fundal, fără să aștepte rezultatele.
 
         Fiecare dict primește `probe` (Future cu `VerifiedCandidate`), iar fiecare
@@ -244,7 +255,6 @@ class CanaleTvMixin:
         if not VERIFY_CANDIDATES or self._verification is None or self._closing:
             return
         futures = self._verification.submit(capture.candidates)
-        capture_id = next(_CAPTURE_IDS)
         for item in cands:
             item["probe"] = futures[item["url_full"]]
             item["probe"].add_done_callback(
@@ -288,6 +298,7 @@ class CanaleTvMixin:
             return result
 
         capture = Capture()
+        capture_id = self._begin_candidate_capture(channel_url)
         page: Page | None = None
 
         try:
@@ -319,7 +330,7 @@ class CanaleTvMixin:
         # alegea (FFprobe). NU se suprascrie URL-ul din catalog aici — doar se raportează.
         # `url` e mascat la log; `url_full` e URL-ul original pentru validare.
         result["candidates"] = self._candidate_dicts(capture)
-        self._verify_candidates(capture, result["candidates"], channel_url)
+        self._verify_candidates(capture, result["candidates"], channel_url, capture_id)
         return result
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:
