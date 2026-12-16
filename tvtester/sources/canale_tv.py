@@ -21,6 +21,7 @@ from ..config import (
     PAGE_TIMEOUT_MS,
     PLAYER_WAIT_MS,
     USE_CDP_OBSERVER,
+    VERIFY_CANDIDATES,
 )
 from ..engine.capture import (
     HUMAN_DELAY_S,
@@ -32,6 +33,7 @@ from ..engine.capture import (
 )
 from ..engine.cdp import CdpObserver
 from ..engine.candidates import mask_url
+from ..engine.verification import CandidateVerifier
 from ..js import JS_OPEN_IFRAME, JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
 from ..models import Channel, Kind
 from ..util import first_line, is_http_url
@@ -153,6 +155,7 @@ class CanaleTvMixin:
             # URL-urile sunt mascate în mesajul de log (cerința 5, pas4);
             # `url_full` din `data` păstrează URL-ul original pentru validare.
             cands = self._candidate_dicts(capture)
+            self._verify_candidates(capture, cands)
             if cands:
                 self._emit(
                     Kind.CANDIDATES,
@@ -227,6 +230,18 @@ class CanaleTvMixin:
             })
         return out
 
+    def _verify_candidates(self, capture: Capture, cands: list[dict]) -> None:
+        """Pornește verificarea în fundal, fără să aștepte rezultatele.
+
+        Fiecare dict primește `probe`: un `concurrent.futures.Future` cu
+        `VerifiedCandidate` (candidatul original + `MediaProbeResult`).
+        """
+        if not VERIFY_CANDIDATES or self._probe_pool is None or self._closing:
+            return
+        futures = CandidateVerifier(self._probe_pool).submit(capture.candidates)
+        for item in cands:
+            item["probe"] = futures[item["url_full"]]
+
     @staticmethod
     def _candidate_message(cands: list[dict]) -> str:
         """Mesajul uman de log: doar URL-uri mascate (cerința 5, pas4)."""
@@ -284,6 +299,7 @@ class CanaleTvMixin:
         # alegea (FFprobe). NU se suprascrie URL-ul din catalog aici — doar se raportează.
         # `url` e mascat la log; `url_full` e URL-ul original pentru validare.
         result["candidates"] = self._candidate_dicts(capture)
+        self._verify_candidates(capture, result["candidates"])
         return result
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:

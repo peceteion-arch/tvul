@@ -121,6 +121,10 @@ LOG_CANDIDATE_HTML = True
 #   disponibil (Firefox, context non-Chromium, browser vechi), `False` la
 #   nivel de flag iese elegant, Playwright singur acoperă.
 USE_CDP_OBSERVER = True
+
+# Verificarea în fundal a candidaților cu FFprobe/FFmpeg.
+VERIFY_CANDIDATES = True
+PROBE_WORKERS = 2   # verificări simultane, pentru toate capturile la un loc
 XHR_FETCH_SKIP_RE = re.compile(
     r"google|gstatic|doubleclick|googletagmanager|analytics|adsystem|prebid|rubicon|pubmatic|criteo|openx|tiktokcdn",
     re.IGNORECASE,
