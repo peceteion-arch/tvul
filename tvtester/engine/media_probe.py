@@ -53,6 +53,9 @@ _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _SENSITIVE_HEADER_RE = re.compile(
     r"(referer|authorization|cookie|set-cookie)\s*:\s*[^\r\n]*", re.IGNORECASE
 )
+_SENSITIVE_VAL_RE = re.compile(
+    r"\b(token|sig|signature|authorization|cookie)(\s*[:=]\s*)[^\s&\r\n,]+", re.IGNORECASE
+)
 
 
 class ProbeStatus(str, Enum):
@@ -119,22 +122,26 @@ def _safe_url(url: str) -> str:
     """scheme://host/path, fără query, fragment sau credențiale."""
     try:
         p = urlparse(url)
-    except ValueError:
+        # Port access can raise ValueError for malformed ports like -1
+        port = p.port
+        host = p.hostname or ""
+        if port:
+            host = f"{host}:{port}"
+        path = p.path or ""
+        return f"{p.scheme}://{host}{path}" if p.scheme and host else "<url>"
+    except (ValueError, AttributeError):
         return "<url>"
-    host = p.hostname or ""
-    if p.port:
-        host = f"{host}:{p.port}"
-    return f"{p.scheme}://{host}{p.path}" if p.scheme and host else "<url>"
 
 
 def _redact(text: str, url: str, referer: str) -> str:
-    """Scoate URL-uri, Referer și antete sensibile dintr-un text de la FFmpeg."""
+    """Scoate URL-uri, Referer, query-uri sensibile și valori critice"""
     out = text or ""
     for secret in (url, referer):
         if secret:
             out = out.replace(secret, "<redacted>")
     out = _URL_RE.sub(lambda m: _safe_url(m.group(0)), out)
     out = _SENSITIVE_HEADER_RE.sub(lambda m: f"{m.group(1)}: <redacted>", out)
+    out = _SENSITIVE_VAL_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", out)
     return out
 
 
@@ -155,14 +162,14 @@ def _http_args(referer: str) -> list[str]:
 
 
 def _ffprobe_cmd(exe: str, url: str, referer: str) -> list[str]:
-    return [exe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
+    return [exe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams",
             *_http_args(referer), "-i", url]
 
 
 def _ffmpeg_cmd(exe: str, url: str, referer: str, has_video: bool, has_audio: bool,
                 sample_s: float) -> list[str]:
     cmd = [exe, "-hide_banner", "-nostdin", "-v", "error", "-xerror",
-           *_http_args(referer), "-i", url]
+           "-abort_on", "empty_output", *_http_args(referer), "-i", url]
     if has_video:
         cmd += ["-map", "0:v:0"]
     if has_audio:
@@ -181,6 +188,24 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(cmd, **kwargs)
+
+
+def _is_network_error(err: str, url: str) -> bool:
+    """Check if FFmpeg error is network-related (HTTP 401/403/404/5xx, connection refused, TLS, timeout)."""
+    err_lower = err.lower()
+    # HTTP client errors (check in order: 401, 403, 404, 500, 502, 503, 504)
+    if any(code in err_lower for code in ("401", "403", "404", "500", "501", "502", "503", "504")):
+        return True
+    # Connection refused / timed out / TLS errors
+    for q in ("connection refused", "con refused", "connect failed", "timed out",
+              "timeout", "read error", "temporary failure",
+              "certificate verify failed", "tls handshake", "tlsv1"):
+        if q in err_lower:
+            return True
+    # Specific TCrypt/TLS error codes
+    if "tcrypt" in err_lower or "ssl" in err_lower:
+        return True
+    return False
 
 
 # ---------------------------------------------------------------- parsare
@@ -270,8 +295,25 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
     url = candidate.url or ""
     referer = _clean(candidate.referer or "")
 
-    if urlparse(url).scheme.lower() not in ALLOWED_SCHEMES:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="unsupported_url")
+
+    # Validate URL before running executables
+    if parsed.scheme.lower() not in ALLOWED_SCHEMES:
+        return MediaProbeResult(ProbeStatus.UNKNOWN, reason="unsupported_url")
+    if not parsed.hostname:
+        return MediaProbeResult(ProbeStatus.UNKNOWN, reason="unsupported_url")
+    # Validate port if present - parsed.port property can raise ValueError
+    # for malformed port values (e.g., negative numbers)
+    try:
+        port = parsed.port
+        if port is not None:
+            if not (1 <= port <= 65535):
+                return MediaProbeResult(ProbeStatus.UNKNOWN, reason="invalid_port")
+    except (ValueError, TypeError):
+        return MediaProbeResult(ProbeStatus.UNKNOWN, reason="invalid_port")
 
     # ---- etapa 1: FFprobe
     ffprobe = resolve_ffprobe(ffprobe_path)
@@ -318,16 +360,26 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
     err = _last_line(dec.stderr, url, referer)
     if dec.returncode != 0:
         detail = f"exit {dec.returncode}: {err}".rstrip(": ")
+        # HTTP/network errors produce UNKNOWN, actual decode errors produce INVALID
+        if _is_network_error(err, url):
+            return MediaProbeResult(ProbeStatus.UNKNOWN, reason="network_error",
+                                    detail=detail, **info)
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
                                 reason="decode_failed", detail=detail, **info)
+    # Exit code 0 but with "empty_output" error = FFmpeg produced nothing
+    if "empty_output" in err.lower():
+        return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
+                                detail=err[:_DETAIL_MAX], **info)
     if err:
+        # Real decoding errors - Invalid
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
-                                reason="decode_errors", detail=err, **info)
-
-    if has_video and has_audio:
-        status = ProbeStatus.VALID
-    elif has_video:
-        status = ProbeStatus.VIDEO_ONLY
-    else:
-        status = ProbeStatus.AUDIO_ONLY
-    return MediaProbeResult(status, decode_ok=True, **info)
+                                reason="decode_errors", detail=err[:_DETAIL_MAX], **info)
+    # Exit code 0 and no error output: only VALID if we expected media
+    if has_video or has_audio:
+        status = (ProbeStatus.VALID if (has_video and has_audio)
+                  else ProbeStatus.VIDEO_ONLY if has_video
+                  else ProbeStatus.AUDIO_ONLY)
+        return MediaProbeResult(status, decode_ok=True, **info)
+    # No media tracks: nothing was expected, treat as empty output
+    return MediaProbeResult(ProbeStatus.UNKNOWN, reason="no_decode_output",
+                            detail="no media tracks to decode", **info)

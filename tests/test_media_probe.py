@@ -350,6 +350,119 @@ def test_other_urls_in_error_text_lose_their_query(fake):
     assert "seg.example.net/a/seg1.ts" in r.detail
 
 
+def test_token_separate_in_error_is_redacted(fake):
+    fake(decode=proc(1, "", f"Authentication failed: token=xyz token=expired, connect to server"))
+    r = run()
+    assert "xyz" not in r.detail and "expired" not in r.detail
+    # Detail includes exit code prefix and both redacted tokens
+    assert "token=<redacted>" in r.detail
+
+
+def test_ffmpeg_exit_zero_but_empty_output_returns_unknown(fake):
+    """Exit code 0 with empty output - not VALID."""
+    # When FFmpeg has -abort_on empty_output, it should produce exit code 1 with that error
+    fake(decode=proc(0, "", "empty_output detected"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "no_decode_output"
+    assert r.decode_ok is None
+    assert r.has_video and r.has_audio
+
+
+def test_http_403_in_ffmpeg_stage_returns_unknown(fake):
+    """HTTP 403 during FFmpeg - UNKNOWN, not INVALID."""
+    fake(decode=proc(1, "", "[http @ 0x1] HTTP error 403 Forbidden"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_http_404_in_ffmpeg_stage_returns_unknown(fake):
+    """HTTP 404 during FFmpeg - UNKNOWN, not INVALID."""
+    fake(decode=proc(1, "", "[http @ 0x1] HTTP error 404 Not Found"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_connection_refused_returns_unknown(fake):
+    """Connection refused during FFmpeg - UNKNOWN."""
+    fake(decode=proc(1, "", "[tcp @ 0x1] Connection refused"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_tls_error_returns_unknown(fake):
+    """TLS/SSL error during FFmpeg - UNKNOWN."""
+    fake(decode=proc(1, "", "[tcrypt @ 0x1] Invalid data found when processing input"))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "network_error"
+
+
+def test_invalid_url_without_hostname_returns_unknown(fake):
+    """URL without hostname - UNKNOWN, ValueError not raised."""
+    for url in ("http://", "https://", "htp://invalid", "", "://example.com"):
+        r = run(cand(url=url))
+        assert r.status is ProbeStatus.UNKNOWN
+        assert r.reason == "unsupported_url"
+        # Should not raise ValueError
+
+
+def test_invalid_port_returns_unknown(fake):
+    """URL with invalid port - UNKNOWN.
+
+    urlparse.port property raises ValueError for non-numeric ports like '-1',
+    and returns 0 for port '0' which fails the 1-65535 range check.
+    Empty port suffix (":") is parsed as no port by Python's urlparse.
+    """
+    # Negative port causes ValueError from urlparse.port property
+    r = run(cand(url="https://example.com:-1"))
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "invalid_port", "-1"
+
+    # Port 0 fails the 1-65535 range check
+    r = run(cand(url="https://example.com:0"))
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "invalid_port", "0"
+
+    # Port 65536 exceeds max
+    r = run(cand(url="https://example.com:65536"))
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "invalid_port", "65536"
+
+    # Non-numeric port 'abc' - urlparse raises ValueError on .port access
+    r = run(cand(url="https://example.com:abc"))
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "invalid_port", "abc"
+
+    # Empty port suffix "https://example.com:" -> urlparse gives port=None,
+    # so it passes URL validation and proceeds to ffprobe.
+    # In test context, ffprobe not found -> ffprobe_not_found (UNKNOWN)
+    r = run(cand(url="https://example.com:"))
+    assert r.status is ProbeStatus.UNKNOWN
+
+
+def test_ipv6_malformed_url_returns_unknown(fake):
+    """Malformed IPv6 URL - handled gracefully."""
+    r = run(cand(url="https://[2001:db8::1?query=123#fr"))
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "unsupported_url"
+
+
+def test_valueerror_from_urlparse_does_not_escape_probe_candidate(monkeypatch):
+    """ValueError from urlparse in _probe() should return UNKNOWN, not escape."""
+    def fake_urlparse(url):
+        raise ValueError("fake parsing error")
+
+    monkeypatch.setattr(media_probe, "urlparse", fake_urlparse)
+    try:
+        r = probe_candidate(cand())
+    except ValueError:
+        pytest.fail("ValueError escaped probe_candidate()")
+
+    # Should return UNKNOWN, not raise
+    assert r.status is ProbeStatus.UNKNOWN
+    assert r.reason == "unsupported_url"
+
+
 def test_result_is_immutable_dataclass(fake):
     fake()
     r = run()
