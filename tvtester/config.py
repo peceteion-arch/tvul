@@ -25,7 +25,7 @@ SETTINGS_FILE = APP_HOME / "settings.json"
 # Datele livrate odată cu pachetul (seed la prima pornire).
 PACKAGE_DATA_DIR = Path(__file__).resolve().parent / "data"
 
-DEFAULT_EPG_URL = "https://www.open-epg.com/files/romania1.xml"
+DEFAULT_EPG_URL = "https://e-redus.app/soccer/romania.xml"
 
 APP_TITLE = "TV Channel Tester"
 MAIN_URL = "https://canale-tv.net/"

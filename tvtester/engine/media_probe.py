@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -49,6 +50,7 @@ MAX_SAMPLE_SECONDS = 5.0
 _PROTOCOL_WHITELIST = "http,https,tcp,tls,crypto,data"
 
 _DETAIL_MAX = 200
+SNIFF_TIMEOUT_S = 8.0
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _SENSITIVE_HEADER_RE = re.compile(
     r"(referer|authorization|cookie|set-cookie)\s*:\s*[^\r\n]*", re.IGNORECASE
@@ -154,6 +156,43 @@ def _last_line(text: str, url: str, referer: str) -> str:
 
 # ---------------------------------------------------------------- comenzi
 
+def is_hls_playlist(head: bytes) -> bool:
+    """Decide după conținut; extensia și Content-Type pot minți (`.htm`, `text/html`)."""
+    return head.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"#EXTM3U")
+
+
+def _read_head(url: str, referer: str, timeout: float = SNIFF_TIMEOUT_S) -> bytes:
+    """Primii octeți ai resursei; `b""` dacă nu pot fi citiți (FFprobe decide atunci)."""
+    if not url.lower().startswith(("http://", "https://")):
+        return b""
+    headers = {"User-Agent": "Lavf"}  # ca FFmpeg
+    if referer:
+        headers["Referer"] = referer
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(url, headers=headers), timeout=timeout
+        ) as response:
+            return response.read(64)
+    except Exception:  # noqa: BLE001 - detecția nu are voie să strice verificarea
+        return b""
+
+
+def _hls_args(ffprobe: str, run) -> list[str]:
+    """Forțează demuxerul HLS și acceptă segmente cu orice extensie (ex. `.html`).
+
+    `extension_picky` există doar în FFmpeg nou; o opțiune necunoscută e eroare.
+    Protocoalele rămân limitate de `-protocol_whitelist`.
+    """
+    args = ["-f", "hls", "-allowed_extensions", "ALL"]
+    try:
+        help_text = run([ffprobe, "-hide_banner", "-h", "demuxer=hls"], 5).stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return args
+    if "extension_picky" in help_text:
+        args += ["-extension_picky", "0"]
+    return args
+
+
 def _http_args(referer: str) -> list[str]:
     args = ["-protocol_whitelist", _PROTOCOL_WHITELIST]
     if referer:
@@ -161,16 +200,16 @@ def _http_args(referer: str) -> list[str]:
     return args
 
 
-def _ffprobe_cmd(exe: str, url: str, referer: str) -> list[str]:
+def _ffprobe_cmd(exe: str, url: str, referer: str, input_args=()) -> list[str]:
     return [exe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams",
-            *_http_args(referer), "-i", url]
+            *_http_args(referer), *input_args, "-i", url]
 
 
 def _ffmpeg_cmd(exe: str, url: str, referer: str, has_video: bool, has_audio: bool,
-                sample_s: float) -> list[str]:
+                sample_s: float, input_args=()) -> list[str]:
     cmd = [exe, "-hide_banner", "-nostdin", "-v", "error", "-xerror",
-           "-abort_on", "empty_output,empty_output_stream",
-           *_http_args(referer), "-i", url]
+           "-abort_on", "empty_output+empty_output_stream",
+           *_http_args(referer), *input_args, "-i", url]
     if has_video:
         cmd += ["-map", "0:v:0"]
     if has_audio:
@@ -338,8 +377,9 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
     ffprobe = resolve_ffprobe(ffprobe_path)
     if not ffprobe:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffprobe_not_found")
+    input_args = _hls_args(ffprobe, run) if is_hls_playlist(_read_head(url, referer)) else []
     try:
-        proc = run(_ffprobe_cmd(ffprobe, url, referer), probe_timeout)
+        proc = run(_ffprobe_cmd(ffprobe, url, referer, input_args), probe_timeout)
     except subprocess.TimeoutExpired:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffprobe_timeout")
     except FileNotFoundError:
@@ -367,7 +407,7 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffmpeg_not_found", **info)
     sample_s = min(max(float(sample_seconds), 0.1), MAX_SAMPLE_SECONDS)
     try:
-        dec = run(_ffmpeg_cmd(ffmpeg, url, referer, has_video, has_audio, sample_s),
+        dec = run(_ffmpeg_cmd(ffmpeg, url, referer, has_video, has_audio, sample_s, input_args),
                    decode_timeout)
     except subprocess.TimeoutExpired:
         return MediaProbeResult(ProbeStatus.UNKNOWN, reason="ffmpeg_timeout", **info)
