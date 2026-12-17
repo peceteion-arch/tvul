@@ -14,8 +14,8 @@ from tvtester.models import Event, Kind, StreamCandidate
 from tvtester.sources.canale_tv import CanaleTvMixin
 
 
-def cand(url="https://cdn.example/a.m3u8?token=abc", content_type=""):
-    return StreamCandidate(url, "https://site.example/", "GET", 200, content_type, "xhr")
+def cand(url="https://cdn.example/a.m3u8?token=abc", content_type="", resource_type="xhr"):
+    return StreamCandidate(url, "https://site.example/", "GET", 200, content_type, resource_type)
 
 
 @pytest.fixture
@@ -56,6 +56,46 @@ def test_capture_limit_prefers_manifests_then_newest(service, monkeypatch):
     assert skipped == {"s1.ts", "s2.ts", "s3.ts"}
     assert {f.result().result.reason for f in futures.values() if f.done()} == {"not_scheduled_limit"}
     release.set()
+
+
+def htm_candidate(url="https://cdn.example/playback.htm", resource_type="xhr"):
+    return StreamCandidate(url, "https://site.example/", "GET", 200, "text/html", resource_type)
+
+
+def test_htm_html_manifest_scheduled_ahead_of_newer_html_segments(service, monkeypatch):
+    release = threading.Event()
+    fake_probe(monkeypatch, lambda c: release.wait(5) and MediaProbeResult(ProbeStatus.VALID))
+    # Playlist-ul .htm e mai vechi ca ordinea, dar segmentele .html mai recente
+    # nu-l pot depăși: toate manifestele (inclusiv .htm/HTML/XHR) vin înaintea segmentelor.
+    urls = ["https://c.example/" + n for n in
+            ("playlist.htm", "seg1.html", "seg2.html", "seg3.html", "seg4.html", "seg5.html")]
+    futures = service.submit(
+        [htm_candidate(urls[0])] + [cand(u, content_type="text/html") for u in urls[1:]]
+    )
+    skipped = {u.rsplit("/", 1)[1] for u, f in futures.items() if f.done()}
+    # playlist.htm (prioritate 0) e programat, plus cele mai recente .html;
+    # segmentele .html mai vechi (seg1..seg3) nu mai încap => limită.
+    assert "playlist.htm" not in skipped
+    assert skipped == {"seg1.html", "seg2.html", "seg3.html"}
+    assert {f.result().result.reason for f in futures.values() if f.done()} == {"not_scheduled_limit"}
+    release.set()
+
+
+def test_htm_manifest_priority_and_segment_stays_plain(service, monkeypatch):
+    fake_probe(monkeypatch, lambda c: MediaProbeResult(ProbeStatus.VALID))
+    # .htm + HTML + XHR/FETCH/DOCUMENT => manifest (prioritate 0, ca .m3u8).
+    assert verification.probe_priority(htm_candidate()) == 0
+    assert verification.probe_priority(htm_candidate(resource_type="fetch")) == 0
+    assert verification.probe_priority(htm_candidate(resource_type="document")) == 0
+    # Segmentele .html NU sunt manifeste: rămân la prioritate de pagină (1).
+    assert verification.probe_priority(cand("https://c.example/seg.html", "text/html")) == 1
+    # .htm fără HTML / cu alt resource type => tot nu e manifest.
+    assert verification.probe_priority(cand("https://c.example/x.htm", "application/json")) == 1
+    assert verification.probe_priority(htm_candidate(resource_type="script")) == 1
+    # Comportamentul .m3u8, .mpd, .ts rămâne neschimbat.
+    assert verification.probe_priority(cand("https://c.example/a.m3u8")) == 0
+    assert verification.probe_priority(cand("https://c.example/a.mpd")) == 0
+    assert verification.probe_priority(cand("https://c.example/a.ts")) == 2
 
 
 def test_global_queue_is_bounded_and_frees_up(service, monkeypatch):

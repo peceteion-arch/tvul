@@ -1,0 +1,29 @@
+Nu modifica logica CDP, Referer, FFprobe/FFmpeg sau detectarea HLS deja implementată.
+
+Problema: în tvtester/engine/verification.py, probe_priority() clasifică playlist-ul nostru .htm și segmentele .html la aceeași prioritate. Deoarece candidații recenți sunt favorizați, segmentele pot ocupa limita MAX_PROBES_PER_CAPTURE înaintea playlist-ului.
+
+Modificare solicitată:
+
+Identifică drept posibil manifest HLS URL-urile .htm care au content_type HTML și un resource_type compatibil cu răspunsurile XHR/FETCH/DOCUMENT.
+
+Acordă acestor candidați prioritate înaintea segmentelor și a candidaților obișnuiți.
+
+Nu clasifica automat toate URL-urile .html drept manifeste.
+
+Păstrează ordinea recent-first în cadrul aceleiași priorități.
+
+Nu modifica limita de candidați și nu elimina protecțiile existente.
+
+Teste obligatorii:
+
+Playlist-ul .htm este programat înaintea segmentelor .html, chiar dacă acestea sunt mai recente.
+
+Segmentele .html nu sunt clasificate drept manifeste.
+
+Limita MAX_PROBES_PER_CAPTURE rămâne respectată.
+
+Comportamentul existent pentru .m3u8, .mpd și segmentele .ts rămâne neschimbat.
+
+Rulează testele relevante și suita completă disponibilă.
+
+Nu face refactorizări și nu modifica alte fișiere decât dacă este strict necesar. Prezintă fișierele modificate și rezultatele testelor.

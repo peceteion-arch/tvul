@@ -8,6 +8,7 @@ Numărul verificărilor e limitat, iar `close()` oprește și subprocesele porni
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -24,6 +25,11 @@ from ..config import (
 from ..models import StreamCandidate
 from .media_probe import MediaProbeResult, ProbeStatus, probe_candidate
 
+# Extensia de pagini care, servită ca HTML printr-o cerere XHR/FETCH/DOCUMENT, poate fi
+# de fapt un playlist HLS (cas DIGI SPORT 1). Nu toate URL-urile .html sunt manifeste.
+_HTML_PAGE_RE = re.compile(r"\.htm$", re.IGNORECASE)
+_MANIFEST_RESOURCE_TYPES = frozenset({"xhr", "fetch", "document"})
+
 
 @dataclass(frozen=True)
 class VerifiedCandidate:
@@ -34,10 +40,14 @@ class VerifiedCandidate:
 
 
 def probe_priority(candidate: StreamCandidate) -> int:
-    """0 = manifest HLS/DASH, 1 = altceva (pagină/XHR/media), 2 = segment."""
+    """0 = manifest HLS/DASH (inclusiv pagini .htm servite ca HTML prin XHR/FETCH/DOCUMENT),
+    1 = altceva (pagină/XHR/media), 2 = segment."""
     path = candidate.url.split("?", 1)[0]
     content_type = candidate.content_type.lower()
     if MANIFEST_RE.search(path) or "mpegurl" in content_type or "dash+xml" in content_type:
+        return 0
+    if _HTML_PAGE_RE.search(path) and "html" in content_type and \
+            candidate.resource_type.lower() in _MANIFEST_RESOURCE_TYPES:
         return 0
     return 2 if SEGMENT_RE.search(path) else 1
 
