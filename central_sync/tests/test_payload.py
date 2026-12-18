@@ -1,8 +1,59 @@
 import unittest
 import json
+import re
 from datetime import datetime, timezone, timedelta
 from central_sync.payload import PayloadBuilder
 from tvtester.catalog.entries import CatalogEntry, StreamRecord, ST_OK
+
+
+class ReplicatedPayloadValidator:
+    """Replică exact regulile din src/Security/PayloadValidator.php (PHP) pentru
+    timestampurile și URL-urile de stream — folosit ca linie de adevăr locală în test,
+    pentru a demonstra că un StreamRecord cu câmpuri goale produce un payload valid.
+    """
+
+    ALLOWED_STREAM_STATUSES = ("unknown", "ok", "dead", "decoy", "blocked", "error")
+    _TS_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|([\+\-])(\d{2}):(\d{2}))$")
+
+    @classmethod
+    def is_valid_timestamp(cls, value) -> bool:
+        """Oglindă strictă a PayloadValidator::isValidTimestamp (ISO 8601 cu fus orar obligatoriu)."""
+        if not isinstance(value, str) or value == "":
+            return False
+        m = cls._TS_RE.match(value)
+        if not m:
+            return False
+        hour, minute, second = int(m.group(4)), int(m.group(5)), int(m.group(6))
+        if hour > 23 or minute > 59 or second > 59:
+            return False
+        # Verificăm data calendaristică (echivalent checkdate din PHP).
+        try:
+            datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return False
+        return True
+
+    @classmethod
+    def validate_stream_fields(cls, stream: dict):
+        """Verifică câmpurile opționale de stream după regulile PHP; întoarce listă de erori."""
+        errors = []
+        for field in ("found_at", "last_check", "last_ok", "valid_until"):
+            if field in stream and stream[field] is not None:
+                if not isinstance(stream[field], str):
+                    errors.append(f"{field} trebuie să fie string sau null.")
+                elif not cls.is_valid_timestamp(stream[field]):
+                    errors.append(f"{field} timestamp invalid.")
+        if "referer" in stream and stream["referer"] is not None:
+            if not isinstance(stream["referer"], str):
+                errors.append("referer trebuie să fie string sau null.")
+        if "detail" in stream and stream["detail"] is not None:
+            if not isinstance(stream["detail"], str):
+                errors.append("detail trebuie să fie string sau null.")
+        if "status" in stream:
+            if not isinstance(stream["status"], str) or stream["status"] not in cls.ALLOWED_STREAM_STATUSES:
+                errors.append("status invalid.")
+        return errors
+
 
 class TestPayloadBuilder(unittest.TestCase):
     def setUp(self):
@@ -102,10 +153,10 @@ class TestPayloadBuilder(unittest.TestCase):
         self.assertEqual(len(self.builder.channels), 0)
 
     def test_optional_fields_absent(self):
-        stream = StreamRecord(url="http://s") # referer implicit ""
+        stream = StreamRecord(url="http://s") # referer implicit "" -> None in payload
         self.builder.add_channel(self.entry, [stream])
         payload = self._build_valid_minimal()
-        self.assertEqual(payload["channels"][0]["streams"][0]["referer"], "")
+        self.assertIsNone(payload["channels"][0]["streams"][0]["referer"])
 
     def test_json_serialization(self):
         payload_dict = self._build_valid_minimal()
@@ -146,6 +197,59 @@ class TestPayloadBuilder(unittest.TestCase):
     def test_type_validation(self):
         with self.assertRaises(TypeError):
             PayloadBuilder(scan_id=123)
+
+    def test_blank_stream_fields_pass_real_payload_validator(self):
+        """Prove: a StreamRecord with empty-string referer/detail/found_at/last_check/last_ok
+        produces a payload that passes PayloadValidator (no 400 for empty timestamps)."""
+        self.builder.set_source("k", "n", "t")
+        self.builder.set_timing(
+            datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc),
+        )
+        blank_stream = StreamRecord(
+            url="http://stream",
+            referer="",
+            status=ST_OK,
+            detail="",
+            found_at="",
+            last_check="",
+            last_ok="",
+        )
+        self.builder.add_channel(self.entry, [blank_stream])
+        payload = self.builder.build_dict()
+        stream = payload["channels"][0]["streams"][0]
+
+        # All blank strings must have become None in the payload.
+        self.assertIsNone(stream["referer"])
+        self.assertIsNone(stream["detail"])
+        self.assertIsNone(stream["found_at"])
+        self.assertIsNone(stream["last_check"])
+        self.assertIsNone(stream["last_ok"])
+
+        # Now prove it passes the real PayloadValidator rules (replicated).
+        errors = ReplicatedPayloadValidator.validate_stream_fields(stream)
+        self.assertEqual(errors, [], f"Stream with blank fields should pass validator, got: {errors}")
+
+    def test_valid_timestamp_string_passes(self):
+        self.builder.set_source("k", "n", "t")
+        self.builder.set_timing(
+            datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc),
+        )
+        good_stream = StreamRecord(
+            url="http://stream",
+            referer="https://ref.example/",
+            status=ST_OK,
+            detail="ok",
+            found_at="2026-12-01T10:00:00Z",
+            last_check="2026-12-01T10:30:00Z",
+            last_ok="2026-12-01T10:30:00Z",
+        )
+        self.builder.add_channel(self.entry, [good_stream])
+        payload = self.builder.build_dict()
+        stream = payload["channels"][0]["streams"][0]
+        errors = ReplicatedPayloadValidator.validate_stream_fields(stream)
+        self.assertEqual(errors, [], f"Valid stream should pass, got: {errors}")
         with self.assertRaises(TypeError):
             self.builder.add_channel("not an entry", [])
 

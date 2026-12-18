@@ -6,6 +6,19 @@ from typing import Any, Dict, List, Optional
 from tvtester.catalog.entries import CatalogEntry, StreamRecord
 from tvtester import __version__ as SCANNER_VERSION
 
+
+def _null_if_blank(value: Optional[str]) -> Optional[str]:
+    """Împăcă schema centrală: câmpurile text/timestamp acceptă șir sau `None`, dar NU șirul gol.
+
+    Serverul (PayloadValidator) respinge cu HTTP 400 un payload în care un timestamp
+    (`found_at`, `last_check`, `last_ok`) e `""`. Transformăm golurile în `None` la sursă.
+    """
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    return value if value else None
+
+
 class PayloadBuilder:
     def __init__(self, scan_id: Optional[str] = None):
         if scan_id is not None:
@@ -107,14 +120,22 @@ class PayloadBuilder:
         if not s.url.strip():
             raise ValueError("Stream URL is required and cannot be blank")
             
+        referer = _null_if_blank(s.referer)
+        detail = _null_if_blank(s.detail)
+        # Timestampurile (found_at/last_check/last_ok) trebuie să fie ISO 8601 UTC valid SAU null;
+        # serverul respinge șirul gol "" (HTTP 400 pe tot payload-ul).
+        found_at = _null_if_blank(s.found_at)
+        last_check = _null_if_blank(s.last_check)
+        last_ok = _null_if_blank(s.last_ok)
+
         return {
             "url": s.url.strip(),
-            "referer": s.referer,
+            "referer": referer,
             "status": s.status,
-            "detail": s.detail,
-            "found_at": s.found_at,
-            "last_check": s.last_check,
-            "last_ok": s.last_ok
+            "detail": detail,
+            "found_at": found_at,
+            "last_check": last_check,
+            "last_ok": last_ok
         }
 
     def build_dict(self) -> Dict[str, Any]:
