@@ -29,7 +29,7 @@ from ...export.m3u import build_live_playlist, select_export_items, write_text
 from ...models import Event, Kind
 from ...recheck import CheckItem, CheckResult, RecheckJob, check_stream
 from ...settings import REFRESH_PARALLEL_MAX, REFRESH_TIMEOUT_MAX_S, REFRESH_TIMEOUT_MIN_S
-from ...util import humanize_age
+from ...util import humanize_age, is_http_url
 from ..epg_picker import EpgPicker
 from ..monitor_driver import CaptureSlot, MonitorDriver
 from ..theme import bs, style_menu, ttk
@@ -142,6 +142,16 @@ class PlaylistTab(BaseTab):
         self.epg_info_var = tk.StringVar()
         ttk.Label(row2, textvariable=self.epg_info_var, style="Muted.TLabel").pack(side=tk.RIGHT)
 
+        # Adresa EPG scrisă în playlistul exportat (url-tvg) și descărcată de «Descarcă EPG».
+        epg_row = ttk.Frame(parent)
+        epg_row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(epg_row, text="Adresa EPG (în playlist):", style="Muted.TLabel").pack(side=tk.LEFT, padx=(0, 10))
+        self.epg_url_var = tk.StringVar(value=settings.epg_url)
+        epg_entry = ttk.Entry(epg_row, textvariable=self.epg_url_var, width=60)
+        epg_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        epg_entry.bind("<Return>", lambda _e: self._save_epg_url())
+        epg_entry.bind("<FocusOut>", lambda _e: self._save_epg_url())
+
         # Reîmprospătare: câte taburi odată + timp maxim per canal (editabile, se salvează singure).
         box = ttk.Frame(parent)
         box.pack(fill=tk.X, pady=(12, 0))
@@ -230,6 +240,7 @@ class PlaylistTab(BaseTab):
         self.menu.add_command(label="Include/Exclude din export", command=self.toggle_enabled)
         self.menu.add_separator()
         self.menu.add_command(label="Verifică selecția", command=self.recheck_selected)
+        self.menu.add_command(label="Reîmprospătează linkul (Chrome)", command=self.refresh_selected)
         self.menu.add_command(label="Copiază stream", command=self.copy_stream)
         self.menu.add_command(label="Copiază comandă VLC", command=self.copy_vlc)
 
@@ -316,6 +327,21 @@ class PlaylistTab(BaseTab):
 
     def on_stream_changed(self, key: str) -> None:
         self._update_row(key)
+
+    def _save_epg_url(self) -> None:
+        """Salvează adresa EPG; una nouă se descarcă imediat (cache-ul vechi era de la alta)."""
+        url = self.epg_url_var.get().strip()
+        settings = self.app.settings
+        if url == settings.epg_url:
+            return
+        if not is_http_url(url):
+            messagebox.showerror("EPG", "Adresa EPG trebuie să înceapă cu http:// sau https://")
+            self.epg_url_var.set(settings.epg_url)
+            return
+        settings.epg_url = url
+        self.app.save_settings()
+        self.app.log_line(Kind.INFO, f"Adresa EPG: {url}")
+        self.download_epg()
 
     def _save_options(self) -> None:
         self.app.settings.export_only_ok = bool(self.only_ok_var.get())
@@ -668,12 +694,35 @@ class PlaylistTab(BaseTab):
     def download_epg(self) -> None:
         self.app.refresh_epg(force=True)
 
+    def _normalize_epg_ids(self, guide) -> int:
+        """Scrie în catalog ID-ul exact din ghid pentru ID-urile care diferă doar prin spații
+        sau majuscule («Antena 1.ro» -> «Antena1.ro»). Sigur și pentru canalele manuale: e
+        același ID, scris cum îl are ghidul. Întoarce câte ID-uri s-au schimbat."""
+        renamed = 0
+        for entry in self.app.catalog.entries:
+            tvg_id = entry.tvg_id.strip()
+            if not tvg_id or entry.epg_mode == EPG_NONE or guide.has(tvg_id):
+                if tvg_id != entry.tvg_id and tvg_id and guide.has(tvg_id):
+                    entry.tvg_id, renamed = tvg_id, renamed + 1
+                continue
+            # Potrivit în ghid, altfel măcar fără spații (ca ID-urile open-epg).
+            fixed = guide.resolve_id(tvg_id) or "".join(tvg_id.split())
+            if fixed != entry.tvg_id:
+                entry.tvg_id, renamed = fixed, renamed + 1
+        if renamed:
+            self.app.save_catalog()
+            self.refresh_tree()
+            self.app.notify_catalog_changed(source=self)
+            self.app.log_line(Kind.INFO, f"ID-uri EPG redenumite ca în ghid: {renamed}.")
+        return renamed
+
     def auto_match_all(self) -> None:
         guide = self.app.guide
         if guide is None:
             messagebox.showinfo("EPG", "EPG-ul nu este încărcat. Apasă «Descarcă EPG» mai întâi.")
             return
 
+        self._normalize_epg_ids(guide)
         changed, unmatched = 0, []
         for entry in self.app.catalog.entries:
             if entry.epg_mode != EPG_AUTO:
@@ -844,6 +893,25 @@ class PlaylistTab(BaseTab):
             )
             return
 
+        self._begin_refresh(keys)
+
+    def refresh_selected(self) -> None:
+        """Click dreapta: reîmprospătează doar canalele selectate (indiferent de starea lor)."""
+        if self._refresh is not None:
+            self.app.log_line(Kind.WARNING, "O reîmprospătare rulează deja; oprește-o mai întâi.")
+            return
+        entries = self._selected_entries()
+        keys = [e.key for e in entries if e.embed_url]
+        if len(keys) < len(entries):
+            self.app.log_line(
+                Kind.WARNING,
+                f"{len(entries) - len(keys)} canale selectate nu au pagină embed cunoscută; le sar.",
+            )
+        if not keys:
+            return
+        self._begin_refresh(keys, confirm=len(keys) > 5)  # 1-5 canale: pornește direct
+
+    def _begin_refresh(self, keys: list[str], confirm: bool = True) -> None:
         if self.driver.slots:
             messagebox.showinfo(
                 "Reîmprospătare",
@@ -855,7 +923,7 @@ class PlaylistTab(BaseTab):
         self._save_refresh_options()
         settings = self.app.settings
         minutes = max(1, round(len(keys) * 20 / settings.refresh_parallel / 60))
-        if not messagebox.askyesno(
+        if confirm and not messagebox.askyesno(
             "Reîmprospătare cu Chrome",
             f"Voi reîmprospăta {len(keys)} canale, câte {settings.refresh_parallel} odată "
             f"(max {settings.refresh_timeout_s:g} s/canal, aprox. {minutes} min).\n"
@@ -1025,6 +1093,8 @@ class PlaylistTab(BaseTab):
 
     def export_playlist(self) -> None:
         guide = self.app.guide
+        if guide is not None:
+            self._normalize_epg_ids(guide)
         selection = select_export_items(
             self.app.catalog.entries,
             self.app.streams,
@@ -1061,6 +1131,17 @@ class PlaylistTab(BaseTab):
             Kind.INFO,
             f"Exportat {len(selection.items)} canale în {path} (EPG: {self.app.settings.epg_url}).",
         )
+
+        if selection.fixed_ids:
+            self.app.log_line(
+                Kind.INFO,
+                f"ID-uri EPG corectate în playlist: {len(selection.fixed_ids)} "
+                f"(ex. «{selection.fixed_ids[0][0]}» -> «{selection.fixed_ids[0][1]}»).",
+            )
+        if guide is None:
+            self.app.log_line(
+                Kind.WARNING, "EPG neîncărcat: ID-urile n-au putut fi verificate. Apasă «Descarcă EPG»."
+            )
 
         if selection.skipped:
             reasons = Counter(reason for _name, reason in selection.skipped)

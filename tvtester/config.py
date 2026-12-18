@@ -25,7 +25,8 @@ SETTINGS_FILE = APP_HOME / "settings.json"
 # Datele livrate odată cu pachetul (seed la prima pornire).
 PACKAGE_DATA_DIR = Path(__file__).resolve().parent / "data"
 
-DEFAULT_EPG_URL = "https://e-redus.app/soccer/romania.xml"
+DEFAULT_EPG_URL = "https://www.open-epg.com/files/romania.xml"
+LEGACY_EPG_URLS = ("https://e-redus.app/soccer/romania.xml",)  # vechiul implicit, salvat în settings.json
 
 APP_TITLE = "TV Channel Tester"
 MAIN_URL = "https://canale-tv.net/"
@@ -129,6 +130,13 @@ PROBE_WORKERS = 2   # verificări simultane, pentru toate capturile la un loc
 # cu 2 workeri; 20 în total (în lucru + în așteptare) = o coadă de cel mult ~6 minute.
 MAX_PROBES_PER_CAPTURE = 5
 MAX_PENDING_PROBES = 20
+# Cât așteaptă o captură cu tab propriu un playlist VALID. Sub marja de 30 s pe care
+# o lasă interfața peste timeout-ul capturii.
+REFRESH_VERIFY_WAIT_S = 25.0
+# Captura de pe pagina Embed: cât rămâne activă și după cât timp fără manifest
+# se verifică și ceilalți candidați.
+EMBED_CAPTURE_MAX_S = 600
+EMBED_FALLBACK_S = 12
 XHR_FETCH_SKIP_RE = re.compile(
     r"google|gstatic|doubleclick|googletagmanager|analytics|adsystem|prebid|rubicon|pubmatic|criteo|openx|tiktokcdn",
     re.IGNORECASE,

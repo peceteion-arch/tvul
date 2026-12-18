@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import tkinter as tk
 from concurrent.futures import Future
+from dataclasses import replace
 from tkinter import messagebox
 
 from ...catalog.entries import ST_OK, NEEDS_REFRESH, CatalogEntry
 from ...catalog.store import make_key
 from ...config import MAIN_URL, USE_EXTENSIONS
+from ...engine.candidates import mask_url
+from ...engine.media_probe import ProbeStatus
 from ...engine.verification import VerifiedCandidate
 from ...models import Channel, Event, Kind
 from ...util import humanize_age, is_http_url, shorten
@@ -28,6 +31,8 @@ class EmbedTab(BaseTab):
         # pagina embed -> (id-ul capturii, {url original: candidat verificat})
         self._verified: dict[str, tuple[int, dict[str, VerifiedCandidate]]] = {}
         self.restart_button: ttk.Button | None = None
+        # pagina embed -> id-ul capturii care a salvat deja un stream verificat
+        self._saved_capture: dict[str, int] = {}
 
     # --------------------------------------------------------
     # UI
@@ -316,6 +321,50 @@ class EmbedTab(BaseTab):
             return  # altă captură decât cea curentă
         verified: VerifiedCandidate = data["verified"]
         results[verified.candidate.url] = verified
+        if data.get("embed"):
+            self._log_verification(verified)
+            self._save_verified(channel_url, capture_id, verified)
+
+    def _log_verification(self, verified: VerifiedCandidate) -> None:
+        result = verified.result
+        info = ", ".join(result.video_codecs + result.audio_codecs) or result.reason
+        kind = Kind.INFO if result.status is ProbeStatus.VALID else Kind.WARNING
+        self.app.log_line(
+            kind,
+            f"VERIFICARE {result.status.value} ({info or '-'}): "
+            f"{shorten(mask_url(verified.candidate.url), 100)}",
+        )
+
+    def _save_verified(self, channel_url: str, capture_id: int,
+                       verified: VerifiedCandidate) -> None:
+        """Salvează în catalog primul playlist VALID al capturii."""
+        result = verified.result
+        # Un segment izolat poate fi și el VALID: se salvează doar playlisturi HLS/DASH.
+        is_playlist = any(name in result.format_name for name in ("hls", "dash"))
+        if (result.status is not ProbeStatus.VALID or not is_playlist
+                or self._saved_capture.get(channel_url) == capture_id):
+            return
+
+        channel = self.active_channel
+        is_active = channel is not None and channel.url == channel_url
+        if not is_active:  # s-a trecut între timp la alt canal
+            channel = next((c for c in self.channels if c.url == channel_url), None)
+        if channel is None or not channel.key:
+            return
+
+        url = verified.candidate.url
+        referer = verified.candidate.referer or channel.referer or MAIN_URL
+        self._saved_capture[channel_url] = capture_id
+        if is_active:
+            self.streams.append({"url": url, "referer": referer, "activity": "embed"})
+            self.active_channel = replace(channel, referer=referer, stream_url=url)
+        self.app.streams.set_found(channel.key, url, referer)
+        self.app.streams.apply_check(channel.key, ST_OK, "decodat cu FFmpeg")
+        self.app.save_streams()
+        self.app.notify_stream_changed(channel.key)
+        if hasattr(self.app, "central_sync"):
+            self.app.central_sync.sync_source("canale_tv_net")
+        self.app.log_line(Kind.INFO, f"Stream verificat salvat în catalog: {channel.name}")
 
     def verified_candidates(self, channel_url: str) -> list[VerifiedCandidate]:
         """Rezultatele ultimei capturi verificate pentru pagina embed (în ordinea sosirii)."""

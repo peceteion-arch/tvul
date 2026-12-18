@@ -252,10 +252,13 @@ def urls(tab):
 
 def test_new_capture_without_candidates_clears_old_results(service):
     tab = embed_tab()
-    tab.handle_event(started(1))
-    tab.handle_event(result(1, "https://a.example/old.m3u8"))
-
     engine = Engine(service)
+    # ID-urile vin din contorul global: ambele capturi le cer de la engine.
+    first_id = engine._begin_candidate_capture(PAGE)
+    tab.handle_event(engine.events.get_nowait())
+    tab.handle_event(result(first_id, "https://a.example/old.m3u8"))
+    assert urls(tab) == ["https://a.example/old.m3u8"]
+
     capture_id = engine._begin_candidate_capture(PAGE)
     engine._verify_candidates(Capture(), [], PAGE, capture_id)
     event = engine.events.get_nowait()

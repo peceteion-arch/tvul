@@ -66,6 +66,10 @@ def parse_xmltv_time(value: str) -> datetime | None:
     return naive.replace(tzinfo=tz)
 
 
+def _compact(text: str) -> str:
+    return "".join(text.split()).casefold()
+
+
 @dataclass
 class EpgGuide:
     channels: dict[str, EpgChannel] = field(default_factory=dict)
@@ -124,6 +128,9 @@ class EpgGuide:
         return guide
 
     def _reindex(self) -> None:
+        self._by_compact = {}
+        for cid in self.channels:
+            self._by_compact.setdefault(_compact(cid), []).append(cid)
         self._by_norm = {}
         self._norms = {}
         for cid, channel in self.channels.items():
@@ -145,6 +152,16 @@ class EpgGuide:
 
     def has(self, channel_id: str) -> bool:
         return channel_id in self.channels
+
+    def resolve_id(self, channel_id: str) -> str:
+        """ID-ul exact din ghid pentru `channel_id`, ignorând spațiile și majusculele.
+
+        «Antena 1.ro» -> «Antena1.ro». Gol dacă nu există potrivire sau e ambiguă.
+        """
+        if channel_id in self.channels:
+            return channel_id
+        found = self._by_compact.get(_compact(channel_id), [])
+        return found[0] if len(found) == 1 else ""
 
     def auto_match(self, *names: str) -> str:
         """ID-ul EPG dacă există o potrivire normalizată fără ambiguitate, altfel ''."""

@@ -184,6 +184,10 @@ class PlayerMixin:
     async def _play(self) -> None:
         page = await self._ensure_page()
 
+        # Captura expirată sau epuizată: redarea pornită acum merită una nouă.
+        if self._embed_url and not (self._embed_capture and self._embed_capture.active):
+            await self._start_embed_capture(page, self._embed_url)
+
         # Dacă streamul rulează deja, un click suplimentar l-ar pune pe pauză.
         started = self._stream_started()
 

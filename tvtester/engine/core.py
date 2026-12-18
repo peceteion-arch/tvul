@@ -196,6 +196,7 @@ class BrowserCore:
         self._verification = VerificationService()
         if self._stop_requested.is_set():  # stop() cerut înainte de creare
             self._verification.close()
+        self._embed_capture, self._embed_url = None, ""  # pagină nouă: nimic de capturat
         chrome = find_chrome()
         first_run = not PROFILE_DIR.exists()
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -259,6 +260,10 @@ class BrowserCore:
         self._closing = True
 
         self._close_verification()
+
+        embed_capture = getattr(self, "_embed_capture", None)
+        if embed_capture is not None:
+            await embed_capture.close()
 
         current = asyncio.current_task()
         pending = [t for t in asyncio.all_tasks() if t is not current]

@@ -100,7 +100,15 @@ def main() -> None:
         for cand in candidates:
             if cand and guide.has(cand):
                 return cand
-        return guide.auto_match(*candidates)
+        for cand in candidates:
+            fixed = guide.resolve_id(cand) if cand else ""   # «Antena 1.ro» -> «Antena1.ro»
+            if fixed:
+                return fixed
+        matched = guide.auto_match(*candidates)
+        if matched:
+            return matched
+        # Fără potrivire în ghid: ID-ul rămâne fără spații, ca în ghidurile open-epg.
+        return "".join(candidates[0].split()) if candidates and candidates[0] else ""
 
     for item in items:
         tvg_name = item.attrs.get("tvg-name", "").strip() or item.label

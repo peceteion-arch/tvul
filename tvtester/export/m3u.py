@@ -36,6 +36,7 @@ class ExportSelection:
     items: list[ExportItem] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)   # (nume canal, motiv)
     warnings: list[str] = field(default_factory=list)
+    fixed_ids: list[tuple[str, str]] = field(default_factory=list)   # (id din catalog, id din EPG)
 
 
 def select_export_items(
@@ -80,7 +81,13 @@ def select_export_items(
                     result.skipped.append((name, f"verificare mai veche de {max_age_h:g} h"))
                     continue
 
-        tvg_id = entry.effective_tvg_id()
+        tvg_id = entry.effective_tvg_id().strip()
+        if tvg_id and guide is not None and not guide.has(tvg_id):
+            # ID-ul din catalog poate avea spații («Antena 1.ro»), cel din EPG nu («Antena1.ro»).
+            fixed = guide.resolve_id(tvg_id)
+            if fixed:
+                result.fixed_ids.append((tvg_id, fixed))
+                tvg_id = fixed
         if tvg_id and guide is not None and not guide.has(tvg_id):
             result.warnings.append(f"{name}: tvg-id «{tvg_id}» nu există în EPG")
 

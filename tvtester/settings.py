@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .catalog.quiet import DEFAULT_END, DEFAULT_START, parse_clock
-from .config import DEFAULT_EPG_URL, MAIN_URL, SETTINGS_FILE
+from .config import DEFAULT_EPG_URL, LEGACY_EPG_URLS, MAIN_URL, SETTINGS_FILE
 
 # Limite pentru reîmprospătarea cu Chrome (fiecare canal = un tab; prea multe blochează PC-ul).
 REFRESH_PARALLEL_MAX = 6
@@ -71,6 +71,8 @@ class Settings:
                     setattr(settings, item.name, type(default)(value))
             elif isinstance(value, str):
                 setattr(settings, item.name, value)
+        if settings.epg_url in LEGACY_EPG_URLS or not settings.epg_url.strip():
+            settings.epg_url = DEFAULT_EPG_URL  # vechiul implicit nu e o alegere a utilizatorului
         settings.recheck_workers = max(1, min(64, settings.recheck_workers))
         settings.recheck_timeout_s = max(2.0, min(60.0, settings.recheck_timeout_s))
         settings.refresh_parallel = max(1, min(REFRESH_PARALLEL_MAX, settings.refresh_parallel))

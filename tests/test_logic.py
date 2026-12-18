@@ -296,3 +296,74 @@ def test_settings_load_clamps_and_ignores_bad_types(tmp_path):
     st.refresh_parallel = 3
     st.save(path)
     assert Settings.load(path).refresh_parallel == 3
+
+
+def test_epg_url_default_is_open_epg_and_legacy_default_migrates(tmp_path):
+    from tvtester.config import DEFAULT_EPG_URL, LEGACY_EPG_URLS
+    from tvtester.settings import Settings
+
+    assert DEFAULT_EPG_URL == "https://www.open-epg.com/files/romania.xml"
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"epg_url": LEGACY_EPG_URLS[0]}), encoding="utf-8")
+    assert Settings.load(path).epg_url == DEFAULT_EPG_URL
+    path.write_text(json.dumps({"epg_url": "https://my.example/guide.xml"}), encoding="utf-8")
+    assert Settings.load(path).epg_url == "https://my.example/guide.xml"   # alegerea proprie rămâne
+
+
+def test_playlist_header_lists_the_epg_url():
+    from tvtester.export.m3u import build_live_playlist
+
+    header = build_live_playlist([], ["https://www.open-epg.com/files/romania.xml"]).splitlines()[0]
+    assert header.startswith("#EXTM3U") and 'url-tvg="https://www.open-epg.com/files/romania.xml"' in header
+
+
+OPEN_EPG_XML = """<?xml version="1.0" encoding="UTF-8" ?>
+<tv><channel id="Antena1.ro"><display-name>Antena 1.ro</display-name></channel>
+<channel id="HBO2.ro"><display-name>HBO 2.ro</display-name></channel>
+<channel id="HBO.ro"><display-name>HBO.ro</display-name></channel>
+<channel id="Acasa TV.ro"><display-name>Acasa TV</display-name></channel>
+<channel id="AcasaTV.ro"><display-name>Acasa TV 2</display-name></channel></tv>
+"""
+
+
+def test_export_aligns_spaced_ids_with_the_guide(tmp_path):
+    path = tmp_path / "romania.xml"
+    path.write_text(OPEN_EPG_XML, encoding="utf-8")
+    guide = EpgGuide.from_file(path)
+    cat = Catalog(tmp_path / "c.json", tmp_path / "none.json")
+    ids = {"a": "Antena 1.ro", "b": " hbo 2.ro ", "c": "HBO.ro", "d": "Necunoscut 1.ro", "e": "Acasa TV.ro"}
+    cat.entries = [CatalogEntry(key=k, source_label=k, label=k, tvg_id=v, epg_mode=EPG_MANUAL)
+                   for k, v in ids.items()]
+    st = StreamStore(tmp_path / "s.json", tmp_path / "none.json")
+    for k in ids:
+        st.set_found(k, f"http://h/{k}/index.m3u8", "http://r/")
+
+    sel = select_export_items(cat.entries, st, guide)
+    got = {i.label: i.tvg_id for i in sel.items}
+    assert got == {"a": "Antena1.ro", "b": "HBO2.ro",        # spații / majuscule corectate
+                   "c": "HBO.ro",                            # deja exact: neatins
+                   "d": "Necunoscut 1.ro",                   # fără potrivire: neschimbat
+                   "e": "Acasa TV.ro"}                       # exact are prioritate (există și AcasaTV.ro)
+    assert [pair for pair in sel.fixed_ids] == [("Antena 1.ro", "Antena1.ro"), ("hbo 2.ro", "HBO2.ro")]
+    assert len(sel.warnings) == 1 and "Necunoscut 1.ro" in sel.warnings[0]
+    assert 'tvg-id="Antena1.ro"' in build_live_playlist(sel.items, ["https://www.open-epg.com/files/romania.xml"])
+    assert cat.entries[0].tvg_id == "Antena 1.ro"            # catalogul nu se modifică
+
+
+def test_ambiguous_compact_ids_are_not_guessed(tmp_path):
+    path = tmp_path / "g.xml"
+    path.write_text('<tv><channel id="A B.ro"/><channel id="AB.ro"/><channel id="a b.ro"/></tv>', encoding="utf-8")
+    guide = EpgGuide.from_file(path)
+    assert guide.resolve_id("A  B.ro") == ""                 # trei variante: nu alegem
+    assert guide.resolve_id("AB.ro") == "AB.ro"
+
+
+def test_default_catalog_ids_have_no_spaces():
+    import json
+    from pathlib import Path
+
+    data = json.loads(Path("tvtester/data/channels.default.json").read_text(encoding="utf-8"))
+    spaced = [e["tvg_id"] for e in data["entries"] if " " in e["tvg_id"] or e["tvg_id"] != e["tvg_id"].strip()]
+    assert spaced == []
+    ids = {e["label"]: e["tvg_id"] for e in data["entries"]}
+    assert ids["CARTOONITO"] == "Cartoonito.ro" and ids["A1 HD"] == "Antena1.ro"

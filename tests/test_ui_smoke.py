@@ -414,3 +414,105 @@ def test_app_runs_without_ttkbootstrap(monkeypatch, tmp_path):
     root = theme.create_root("orice")
     assert type(root).__name__ == "Tk"
     root.destroy()
+
+
+def test_refresh_selected_only_refreshes_chosen_channels(app, refresh_env):
+    pl, dead, fake = refresh_env
+    chosen = [dead[1], dead[3]]
+    pl.tree.selection_set([e.key for e in chosen])
+    pl.refresh_selected()                                      # 2 canale: fără întrebare
+    assert pl._refresh is not None and pl._refresh.queue + list(pl._refresh.inflight) != []
+    assert _wait(app, lambda: len(fake.futures) == 2)
+    assert set(fake.futures) == {e.embed_url for e in chosen}  # nimic în plus
+    pl.toggle_refresh()                                        # oprire
+    assert pl._refresh is None
+
+
+def test_refresh_selected_includes_working_channels_and_ignores_empty_selection(app, refresh_env):
+    pl, dead, fake = refresh_env
+    pl.tree.selection_set([])
+    pl.refresh_selected()
+    assert pl._refresh is None and not fake.futures
+    working = next(e for e in app.catalog.entries if e not in dead and e.embed_url)
+    app.streams.apply_check(working.key, ST_OK, "test")
+    pl.tree.selection_set([working.key])
+    pl.refresh_selected()
+    assert _wait(app, lambda: working.embed_url in fake.futures)
+    pl.refresh_selected()                                      # a doua apăsare cât rulează: nu dublează
+    assert len(fake.futures) == 1
+    pl.toggle_refresh()
+
+
+def test_refresh_all_button_still_uses_dead_channels_only(app, refresh_env):
+    pl, dead, fake = refresh_env
+    pl.tree.selection_set([dead[0].key])                       # selecția nu influențează butonul
+    pl.toggle_refresh()
+    assert _wait(app, lambda: len(fake.futures) >= 1)
+    assert len(pl._refresh.queue) + len(pl._refresh.inflight) + pl._refresh.done == len(dead)
+    pl.toggle_refresh()
+
+
+def test_epg_url_entry_saves_valid_and_rejects_invalid(app, monkeypatch):
+    from tvtester.ui.tabs import playlist as pl_mod
+    pl = tab(app, "PlaylistTab")
+    downloads, errors = [], []
+    monkeypatch.setattr(app, "refresh_epg", lambda force: downloads.append(force))
+    monkeypatch.setattr(pl_mod.messagebox, "showerror", lambda *a, **k: errors.append(a))
+    pl.epg_url_var.set(" https://example.org/guide.xml ")
+    pl._save_epg_url()
+    assert app.settings.epg_url == "https://example.org/guide.xml" and downloads == [True]
+    pl._save_epg_url()                                         # neschimbat: nu descarcă din nou
+    assert downloads == [True]
+    pl.epg_url_var.set("nu-e-url")
+    pl._save_epg_url()
+    assert errors and app.settings.epg_url == "https://example.org/guide.xml"
+    assert pl.epg_url_var.get() == "https://example.org/guide.xml"
+
+
+def _guide(tmp_path, ids):
+    from tvtester.catalog.epg import EpgGuide
+    path = tmp_path / "g.xml"
+    path.write_text("<tv>" + "".join(f'<channel id="{i}"><display-name>{i}</display-name></channel>'
+                                      for i in ids) + "</tv>", encoding="utf-8")
+    return EpgGuide.from_file(path)
+
+
+def test_auto_match_renames_catalog_ids_like_the_guide(app, tmp_path):
+    from tvtester.catalog.entries import EPG_MANUAL, EPG_NONE
+    pl = tab(app, "PlaylistTab")
+    first, second, third = app.catalog.entries[:3]
+    first.tvg_id, first.epg_mode = "Antena 1.ro", EPG_MANUAL      # manual: tot se redenumește (același ID)
+    second.tvg_id, second.epg_mode = " hbo 2.ro", "auto"
+    third.tvg_id, third.epg_mode = "Antena 1.ro", EPG_NONE        # «fără EPG»: neatins
+    app.guide = _guide(tmp_path, ["Antena1.ro", "HBO2.ro"])
+    pl.auto_match_all()
+    assert (first.tvg_id, second.tvg_id, third.tvg_id) == ("Antena1.ro", "HBO2.ro", "Antena 1.ro")
+    assert first.epg_mode == EPG_MANUAL
+    before = [e.tvg_id for e in app.catalog.entries]
+    pl.auto_match_all()                                           # a doua rulare: nimic de schimbat
+    assert [e.tvg_id for e in app.catalog.entries] == before
+
+
+def test_auto_match_saves_renamed_and_name_matched_ids_together(app, tmp_path):
+    pl = tab(app, "PlaylistTab")
+    first, second = app.catalog.entries[:2]
+    first.tvg_id, first.epg_mode = "Antena 1.ro", "auto"          # redenumit prin spații
+    second.tvg_id, second.epg_mode = "", "auto"
+    second.label = second.tvg_name = second.source_label = "Pro TV Plus"
+    app.guide = _guide(tmp_path, ["Antena1.ro", "Pro TV Plus"])   # al doilea: potrivit prin nume
+    saved = []
+    app.save_catalog = lambda: saved.append(1)
+    pl.auto_match_all()
+    assert (first.tvg_id, second.tvg_id) == ("Antena1.ro", "Pro TV Plus")
+    assert saved, "ambele schimbări trebuie salvate"
+
+
+def test_ids_missing_from_guide_lose_their_spaces(app, tmp_path):
+    pl = tab(app, "PlaylistTab")
+    entry = app.catalog.entries[0]
+    entry.tvg_id, entry.epg_mode = "CBS Reality.ro", "auto"
+    entry.label = entry.tvg_name = entry.source_label = "zzz inexistent"
+    app.guide = _guide(tmp_path, ["Antena1.ro"])
+    pl.auto_match_all()
+    assert entry.tvg_id == "CBSReality.ro"
+

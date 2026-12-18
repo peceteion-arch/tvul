@@ -22,6 +22,7 @@ from ..config import (
     IFRAME_ID,
     PAGE_TIMEOUT_MS,
     PLAYER_WAIT_MS,
+    REFRESH_VERIFY_WAIT_S,
     USE_CDP_OBSERVER,
     VERIFY_CANDIDATES,
 )
@@ -35,6 +36,9 @@ from ..engine.capture import (
 )
 from ..engine.cdp import CdpObserver
 from ..engine.candidates import mask_url
+from ..engine.embed_capture import EmbedCapture
+from ..engine.media_probe import ProbeStatus
+from ..engine.verification import probe_priority
 from ..js import JS_OPEN_IFRAME, JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
 from ..models import Channel, Kind
 from ..util import first_line, is_http_url
@@ -46,6 +50,9 @@ _CAPTURE_IDS = itertools.count(1)
 
 class CanaleTvMixin:
     """Metode specifice canale-tv.net (iframe cu embed, `input.embed-field`)."""
+
+    _embed_capture: EmbedCapture | None = None  # captura activă de pe pagina principală
+    _embed_url: str = ""                        # canalul încărcat în iframe
 
     # --------------------------------------------------------
     # READ CHANNELS
@@ -117,78 +124,85 @@ class CanaleTvMixin:
         if current_host != main_host and not await self._open_page(self._main_url):
             return
 
-        # Un colector de capturi dedicat acestui canal: păstrează manifestele
-        # (compatibilitate STREAM) și candidații alternativi (HLS/DASH + XHR/FETCH
-        # HTML). Dacă CDP e disponibil, completează initiator URL și alte metadate.
-        # Tabul principal e partajat între deschideri, deci handlerul de response
-        # și sesiunea CDP se dezasocierează mereu la final (fără a afecta verdictul
-        # playerului deja emis).
-        capture = Capture()
-        capture_id = self._begin_candidate_capture(channel_url)
-        page.on("response", capture.on_response)
-        cdp_attached = False
+        # Captura rămâne activă și după ce această metodă se termină.
+        self._embed_url = channel_url
+        await self._start_embed_capture(page, channel_url)
+
         try:
-            if USE_CDP_OBSERVER and self._context is not None:
-                try:
-                    cdp_attached = await capture.attach_cdp(self._context, page)
-                except Exception:  # noqa: BLE001
-                    cdp_attached = False
+            await page.evaluate(JS_OPEN_IFRAME, [IFRAME_ID, channel_url])
+        except PlaywrightError as exc:
+            await self._stop_embed_capture()
+            self._emit(Kind.ERROR, f"Nu am putut crea iframe-ul: {first_line(exc)}")
+            return
 
-            try:
-                await page.evaluate(JS_OPEN_IFRAME, [IFRAME_ID, channel_url])
-            except PlaywrightError as exc:
-                self._emit(Kind.ERROR, f"Nu am putut crea iframe-ul: {first_line(exc)}")
-                return
+        self._emit(Kind.STATUS, "Iframe creat. Aștept playerul...")
+        await page.wait_for_timeout(PLAYER_WAIT_MS)
 
-            self._emit(Kind.STATUS, "Iframe creat. Aștept playerul...")
-            await page.wait_for_timeout(PLAYER_WAIT_MS)
-
-            if not await self._page_intact(page):
-                if _retry and await self._learn_culprits():
-                    self._emit(Kind.STATUS, "Script blocat; reîncerc canalul...")
-                    await self._open_channel(channel_url, _retry=False)
-                else:
-                    self._emit(Kind.VERDICT, "Pagina a fost golită de site", data=False)
-                return
-
-            if AUTO_PLAY_ON_OPEN:
-                await self._play()
+        if not await self._page_intact(page):
+            await self._stop_embed_capture()
+            if _retry and await self._learn_culprits():
+                self._emit(Kind.STATUS, "Script blocat; reîncerc canalul...")
+                await self._open_channel(channel_url, _retry=False)
             else:
-                await self._inspect_player()
+                self._emit(Kind.VERDICT, "Pagina a fost golită de site", data=False)
+            return
 
-            # Raportează candidații descoperiți (fără a suprascrie catalogul).
-            # Verdictul playerului nu e afectat — e doar o informare adițională.
-            # URL-urile sunt mascate în mesajul de log (cerința 5, pas4);
-            # `url_full` din `data` păstrează URL-ul original pentru validare.
-            cands = self._candidate_dicts(capture)
-            self._verify_candidates(capture, cands, channel_url, capture_id)
-            if cands:
-                self._emit(
-                    Kind.CANDIDATES,
-                    self._candidate_message(cands),
-                    data={"activity": "embed", "candidates": cands},
-                )
-        finally:
-            # Curățăm CDP și handlerul Playwright de pe tab (se redeschide la
-            # următoarea deschidere). Dacă `page` a fost închis între `evaluate`
-            # și `finally` (de alt thread / anti-DevTools), `remove_listener` /
-            # `detach_cdp` ar ridica PlaywrightError — îl înghitim.
-            if cdp_attached:
-                try:
-                    await capture.detach_cdp()
-                except Exception:  # noqa: BLE001
-                    pass
-            try:
-                page.remove_listener("response", capture.on_response)
-            except PlaywrightError:
-                pass
+        if AUTO_PLAY_ON_OPEN:
+            await self._play()
+        else:
+            await self._inspect_player()
+
+    # --------------------------------------------------------
+    # CAPTURA DE PE PAGINA EXISTENTĂ
+    # --------------------------------------------------------
+
+    async def _start_embed_capture(self, page: Page, channel_url: str) -> None:
+        """Înlocuiește captura curentă cu una nouă pentru `channel_url`."""
+        previous = self._embed_capture
+        capture_id = self._begin_candidate_capture(channel_url)
+
+        def verify(batch) -> None:
+            self._report_candidates(current.capture, batch, channel_url, capture_id)
+
+        current = EmbedCapture(page, channel_url, capture_id, verify)
+        self._embed_capture = current
+        if previous is not None:
+            await previous.close()
+        await current.start(self._context)
+
+    async def _stop_embed_capture(self) -> None:
+        current, self._embed_capture = self._embed_capture, None
+        if current is not None:
+            await current.close()
+
+    def _report_candidates(self, capture: Capture, batch: list, channel_url: str,
+                           capture_id: int) -> None:
+        """Verifică un lot și îl raportează în log (URL mascat; `url_full` e originalul)."""
+        urls = {c.url for c in batch}
+        cands = [c for c in self._candidate_dicts(capture) if c["url_full"] in urls]
+        self._verify_candidates(capture, cands, channel_url, capture_id, batch, embed=True)
+        self._emit(
+            Kind.CANDIDATES,
+            self._candidate_message(cands),
+            data={"activity": "embed", "candidates": cands},
+        )
 
     def open_channel(self, url: str):
         return self.submit(self._open_channel(url))
 
 
+    async def _leave_and_open(self, url: str) -> bool:
+        await self._stop_embed_capture()
+        self._embed_url = ""
+        return await self._open_page(url)
+
+    def open_page(self, url: str):
+        return self.submit(self._leave_and_open(url))
+
     async def _close_channel(self) -> None:
         page = await self._ensure_page()
+        await self._stop_embed_capture()
+        self._embed_url = ""
         removed = await page.evaluate(JS_REMOVE_IFRAME, IFRAME_ID)
         self._emit(Kind.STATUS, "Player închis." if removed else "Niciun player deschis.")
 
@@ -198,10 +212,16 @@ class CanaleTvMixin:
     async def _reload_channel(self) -> None:
         page = await self._ensure_page()
 
+        # Captura nouă pornește înaintea reîncărcării, ca să nu piardă primele cereri.
+        if self._embed_url:
+            await self._start_embed_capture(page, self._embed_url)
+
         if await page.evaluate(JS_RELOAD_IFRAME, IFRAME_ID):
             self._repeat_counts.clear()
             self._emit(Kind.STATUS, "Iframe reîncărcat.")
         else:
+            await self._stop_embed_capture()
+            self._embed_url = ""
             await self._open_page(self._main_url)
 
     def reload_channel(self):
@@ -246,7 +266,8 @@ class CanaleTvMixin:
         return capture_id
 
     def _verify_candidates(self, capture: Capture, cands: list[dict], channel_url: str,
-                           capture_id: int) -> None:
+                           capture_id: int, batch: list | None = None,
+                           embed: bool = False) -> None:
         """Pornește verificarea în fundal, fără să aștepte rezultatele.
 
         Fiecare dict primește `probe` (Future cu `VerifiedCandidate`), iar fiecare
@@ -254,14 +275,16 @@ class CanaleTvMixin:
         """
         if not VERIFY_CANDIDATES or self._verification is None or self._closing:
             return
-        futures = self._verification.submit(capture.candidates)
+        futures = self._verification.submit(capture.candidates if batch is None else batch)
         for item in cands:
+            if item["url_full"] not in futures:
+                continue  # n-a fost trimis în acest lot
             item["probe"] = futures[item["url_full"]]
             item["probe"].add_done_callback(
-                partial(self._emit_probe_result, channel_url, capture_id)
+                partial(self._emit_probe_result, channel_url, capture_id, embed)
             )
 
-    def _emit_probe_result(self, channel_url: str, capture_id: int, future) -> None:
+    def _emit_probe_result(self, channel_url: str, capture_id: int, embed: bool, future) -> None:
         if future.cancelled() or self._closing:
             return
         verified = future.result()
@@ -269,7 +292,9 @@ class CanaleTvMixin:
             return
         self._emit(
             Kind.CANDIDATE_RESULT,
-            data={"channel_url": channel_url, "capture_id": capture_id, "verified": verified},
+            # `embed`: captură de pe pagina Embed (nu reîmprospătare / monitorizare).
+            data={"channel_url": channel_url, "capture_id": capture_id, "verified": verified,
+                  "embed": embed},
         )
 
     @staticmethod
@@ -330,8 +355,35 @@ class CanaleTvMixin:
         # alegea (FFprobe). NU se suprascrie URL-ul din catalog aici — doar se raportează.
         # `url` e mascat la log; `url_full` e URL-ul original pentru validare.
         result["candidates"] = self._candidate_dicts(capture)
-        self._verify_candidates(capture, result["candidates"], channel_url, capture_id)
+        # Fără manifest .m3u8/.mpd (ex. playlist `.htm`): adresa o dă verificarea.
+        playlists = [c for c in capture.candidates if probe_priority(c) == 0]
+        batch = playlists if not url and playlists else None
+        self._verify_candidates(capture, result["candidates"], channel_url, capture_id, batch)
+        if not url and not result["reason"].startswith("anti-bot"):
+            found = await self._first_valid_playlist(result["candidates"])
+            if found is not None:
+                result.update(url=found.url, referer=found.referer, reason="")
         return result
+
+    async def _first_valid_playlist(self, cands: list[dict]):
+        """Primul candidat decodat ca HLS/DASH, sau None după `REFRESH_VERIFY_WAIT_S`."""
+        pending = {asyncio.wrap_future(c["probe"]) for c in cands if "probe" in c}
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + REFRESH_VERIFY_WAIT_S
+        while pending and loop.time() < deadline:
+            done, pending = await asyncio.wait(
+                pending, timeout=deadline - loop.time(), return_when=asyncio.FIRST_COMPLETED
+            )
+            for future in done:
+                if future.cancelled():
+                    continue
+                verified = future.result()
+                result = verified.result
+                if result.status is ProbeStatus.VALID and any(
+                    name in result.format_name for name in ("hls", "dash")
+                ):
+                    return verified.candidate
+        return None
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:
         # Iframe-ul trebuie injectat într-o pagină de pe host-ul principal (referrer).
