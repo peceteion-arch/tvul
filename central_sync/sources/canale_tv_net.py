@@ -1,13 +1,16 @@
 """Adaptor pentru sursa Canale-TV.net."""
 
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 from tvtester.catalog.store import Catalog, StreamStore
 from tvtester.catalog.entries import CatalogEntry, StreamRecord
+from tvtester.catalog.monitor import MonitorPolicy
 from central_sync.sources.base import BaseSourceAdapter, is_valid_http_url
 
 
 class CanaleTvNetAdapter(BaseSourceAdapter):
-    def __init__(self, catalog: Catalog, stream_store: StreamStore):
+    def __init__(self, catalog: Catalog, stream_store: StreamStore,
+                 policy_fn: Optional[Callable[[], MonitorPolicy]] = None):
+        super().__init__(policy_fn=policy_fn)
         self.catalog = catalog
         self.stream_store = stream_store
 

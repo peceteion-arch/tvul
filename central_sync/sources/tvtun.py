@@ -1,13 +1,16 @@
 """Adaptor pentru sursa TvTun."""
 
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 from tvtester.catalog.tvtun_store import TvTunStore, TvTunEntry, MODE_LIVE
 from tvtester.catalog.entries import CatalogEntry, StreamRecord
+from tvtester.catalog.monitor import MonitorPolicy
 from central_sync.sources.base import BaseSourceAdapter, is_valid_http_url
 
 
 class TvtunAdapter(BaseSourceAdapter):
-    def __init__(self, tvtun_store: TvTunStore):
+    def __init__(self, tvtun_store: TvTunStore,
+                 policy_fn: Optional[Callable[[], MonitorPolicy]] = None):
+        super().__init__(policy_fn=policy_fn)
         self.tvtun_store = tvtun_store
 
     @property
@@ -51,13 +54,15 @@ class TvtunAdapter(BaseSourceAdapter):
             if entry.mode != MODE_LIVE:
                 continue
 
-            # Nu include intrări fără live_url valid
-            if not is_valid_http_url(entry.live_url):
-                continue
-
             catalog_entry = self._to_catalog_entry(entry)
-            stream_record = self._to_stream_record(entry)
 
-            result.append((catalog_entry, [stream_record]))
+            # Canalele LIVE fără live_url valid se trimit cu streams=[] (ca CanaleTvNetAdapter).
+            stream_record = self._to_stream_record(entry)
+            if is_valid_http_url(entry.live_url):
+                streams = [stream_record]
+            else:
+                streams = []
+
+            result.append((catalog_entry, streams))
 
         return result

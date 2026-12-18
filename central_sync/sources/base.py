@@ -1,9 +1,10 @@
 """Contractul comun pentru adaptoarele de sursă."""
 
 from abc import ABC, abstractmethod
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 from urllib.parse import urlparse
-from tvtester.catalog.entries import CatalogEntry, StreamRecord
+from tvtester.catalog.entries import RECHECK_OFF, CatalogEntry, StreamRecord
+from tvtester.catalog.monitor import MonitorPolicy
 
 
 def is_valid_http_url(url: str) -> bool:
@@ -25,6 +26,13 @@ def is_valid_http_url(url: str) -> bool:
 
 class BaseSourceAdapter(ABC):
     """Interfața abstractă pentru un adaptor de sursă."""
+
+    def __init__(self, policy_fn: Optional[Callable[[], MonitorPolicy]] = None) -> None:
+        """`policy_fn` — o funcție care întoarce politica monitorului curentă pentru această sursă.
+        Se folosește pentru a rezolva intervalul efectiv de reverificare atunci când
+        `recheck_min == 0` (implicit: folosește `policy.interval_min`).
+        """
+        self._policy_fn = policy_fn
 
     @property
     @abstractmethod
@@ -50,6 +58,27 @@ class BaseSourceAdapter(ABC):
             O listă de tupluri (CatalogEntry, listă de StreamRecord-uri).
         """
 
+    def refresh_every_min_for(self, entry: CatalogEntry) -> Optional[int]:
+        """Intervalul efectiv de reverificare pentru canalul dat (minute, clamped 1..10080).
+
+        - `recheck_min > 0`  → valoarea sa
+        - `recheck_min == 0` → intervalul implicit din politica monitorului (`policy.interval_min`)
+        - `recheck_min < 0`  (RECHECK_OFF) → None (canal oprit, nu se trimite nimic)
+
+        Dacă nu există policy_fn, intervalul implicit nu se poate rezolva → întoarce None.
+        """
+        if entry.recheck_min == RECHECK_OFF:
+            return None
+        if entry.recheck_min > 0:
+            interval = entry.recheck_min
+        else:
+            # recheck_min == 0: folosește intervalul implicit din politica monitorului
+            if self._policy_fn is None:
+                return None
+            interval = int(self._policy_fn().interval_min)
+        # Clamp 1..10080 (limita acceptată de server)
+        return max(1, min(10080, int(interval)))
+
     def build_payload(self, started_at, finished_at, scan_id=None):
         """
         Construiește un payload complet pentru această sursă.
@@ -69,6 +98,7 @@ class BaseSourceAdapter(ABC):
         builder.set_timing(started_at, finished_at)
 
         for entry, streams in self.collect_channels():
-            builder.add_channel(entry, streams)
+            refresh = self.refresh_every_min_for(entry)
+            builder.add_channel(entry, streams, refresh_every_min=refresh)
 
         return builder.build_dict()

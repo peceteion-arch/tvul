@@ -77,7 +77,7 @@ class PayloadBuilder:
         self.started_at = started_at.astimezone(timezone.utc)
         self.finished_at = finished_at.astimezone(timezone.utc)
 
-    def add_channel(self, entry: CatalogEntry, streams: List[StreamRecord]):
+    def add_channel(self, entry: CatalogEntry, streams: List[StreamRecord], refresh_every_min: Optional[int] = None):
         if not isinstance(entry, CatalogEntry):
             raise TypeError("entry must be a CatalogEntry")
         if not isinstance(streams, list):
@@ -110,6 +110,8 @@ class PayloadBuilder:
             "embed_url": entry.embed_url,
             "streams": [self._format_stream(s) for s in streams]
         }
+        if refresh_every_min is not None:
+            channel_data["refresh_every_min"] = refresh_every_min
         self.channels.append(channel_data)
 
     def _format_stream(self, s: StreamRecord) -> Dict[str, Any]:

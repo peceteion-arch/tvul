@@ -19,6 +19,7 @@ from central_sync.orchestrator import CentralSyncOrchestrator
 from central_sync.sources.registry import SourceRegistry
 from central_sync.sources.canale_tv_net import CanaleTvNetAdapter
 from central_sync.sources.tvtun import TvtunAdapter
+from tvtester.catalog.monitor import policy_from_settings
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +61,24 @@ class CentralSyncService:
             return
 
         registry = SourceRegistry()
-        registry.register(CanaleTvNetAdapter(self._app.catalog, self._app.streams))
-        registry.register(TvtunAdapter(self._app.tvtun))
+        # policy_fn pentru fiecare sursă: intervalul implicit vine din setările monitorului.
+        # Pentru Canale-TV: monitor_interval_min. Pentru TvTun: tvtun_interval_min.
+        registry.register(
+            CanaleTvNetAdapter(
+                self._app.catalog,
+                self._app.streams,
+                policy_fn=lambda: policy_from_settings(self._app.settings),
+            )
+        )
+        registry.register(
+            TvtunAdapter(
+                self._app.tvtun,
+                policy_fn=lambda: policy_from_settings(
+                    self._app.settings,
+                    interval_min=self._app.settings.tvtun_interval_min,
+                ),
+            )
+        )
 
         client = CentralSyncClient(SyncConfig(api_url=api_url, bearer_token=token))
         orchestrator = CentralSyncOrchestrator(registry, client)

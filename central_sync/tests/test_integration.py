@@ -24,6 +24,7 @@ from central_sync.integration.service import CentralSyncService  # noqa: E402
 from tvtester.catalog.entries import CatalogEntry  # noqa: E402
 from tvtester.catalog.store import Catalog, StreamStore  # noqa: E402
 from tvtester.catalog.tvtun_store import MODE_LIVE, TvTunStore  # noqa: E402
+from tvtester.settings import Settings  # noqa: E402
 
 WAIT = 10.0  # plafon de siguranță; un test corect nu îl atinge
 CANALE = "canale_tv_net"
@@ -51,6 +52,7 @@ class FakeApp:
         self.catalog = Catalog(folder / "channels.json", default_path=folder / "none.json")
         self.streams = StreamStore(folder / "streams.json", seed_path=folder / "none.json")
         self.tvtun = TvTunStore(folder / "tvtun.json")
+        self.settings = Settings()
 
     def add_canale_channel(self, key: str, stream_url: str) -> None:
         self.catalog.entries.append(CatalogEntry(
