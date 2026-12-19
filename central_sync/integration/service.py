@@ -49,6 +49,8 @@ class CentralSyncService:
         self._active_threads: set[threading.Thread] = set()
         self._log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self._closing = False
+        # Garda de snapshot gol: source_key -> numărul de canale trimise anterior.
+        self._last_channel_counts: Dict[str, int] = {}
 
         self._configure()
 
@@ -179,7 +181,20 @@ class CentralSyncService:
 
             adapter = self._registry.get(source_key)
             payload = adapter.build_payload(s, f)
+
+            # Garda de snapshot gol: nu trimite un payload cu 0 canale dacă store-ul local
+            # are intrări (ar marca toate canalele existente ca missing în baza centrală).
+            channel_count = len(payload.get("channels", []))
+            if channel_count == 0 and (adapter.store_has_entries() or self._last_channel_counts.get(source_key, 0) > 0):
+                self._log_queue.put((
+                    "WARNING",
+                    f"Snapshot gol pentru {source_key} (store local: {adapter.store_has_entries()}); "
+                    f"sincronizarea a fost anulată pentru a nu marca toate canalele ca lipsă."
+                ))
+                return
+
             self._client.send_sync_payload(payload)
+            self._last_channel_counts[source_key] = channel_count
             self._log_queue.put(("INFO", f"Sincronizare finalizată pentru {source_key}."))
         except Exception as exc:  # noqa: BLE001
             self._log_queue.put(("ERROR", f"Eroare sincronizare {source_key}: {exc}"))

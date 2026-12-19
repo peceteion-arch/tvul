@@ -79,6 +79,14 @@ class BaseSourceAdapter(ABC):
         # Clamp 1..10080 (limita acceptată de server)
         return max(1, min(10080, int(interval)))
 
+    def store_has_entries(self) -> bool:
+        """True dacă store-ul local al sursei conține cel puțin o intrare.
+
+        Folosit de garda de snapshot gol: un payload cu 0 canale nu trebuie trimis
+        dacă store-ul local are intrări — ar marca toate canalele existente ca missing.
+        """
+        return False
+
     def build_payload(self, started_at, finished_at, scan_id=None):
         """
         Construiește un payload complet pentru această sursă.

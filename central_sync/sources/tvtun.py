@@ -66,3 +66,6 @@ class TvtunAdapter(BaseSourceAdapter):
             result.append((catalog_entry, streams))
 
         return result
+
+    def store_has_entries(self) -> bool:
+        return len(self.tvtun_store.entries) > 0
