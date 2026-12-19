@@ -1,7 +1,10 @@
 import unittest
 import copy
+import json
+import tempfile
 from dataclasses import fields
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock
 from tvtester.catalog.entries import CatalogEntry, StreamRecord
 from tvtester.catalog.store import Catalog, StreamStore
@@ -207,12 +210,64 @@ class TestTvtunAdapter(unittest.TestCase):
         channels = self.adapter.collect_channels()
         self.assertEqual(len(channels), 0)
 
-    def test_live_invalid_url_excluded(self):
+    def test_live_invalid_url_included_with_empty_streams(self):
+        # Pas 3: LIVE fără live_url valid → se include în payload cu streams=[] (nu se exclude).
         entry = TvTunEntry(key="live1", url="https://tvtun.com/ch1", name="LiveCh", mode=MODE_LIVE, live_url="ftp://bad.com")
         self.store.entries.append(entry)
 
         channels = self.adapter.collect_channels()
-        self.assertEqual(len(channels), 0)
+        self.assertEqual(len(channels), 1)
+        self.assertEqual(channels[0][0].key, "live1")
+        self.assertEqual(channels[0][1], [])   # streams gol, nu excludere
+
+    def test_live_url_none_included_with_empty_streams(self):
+        # live_url gol (None/empty) → canalul rămâne în payload, streams=[]
+        entry = TvTunEntry(key="live2", url="https://tvtun.com/ch2", name="LiveCh", mode=MODE_LIVE, live_url="")
+        self.store.entries.append(entry)
+
+        channels = self.adapter.collect_channels()
+        self.assertEqual(len(channels), 1)
+        self.assertEqual(channels[0][1], [])
+
+    def test_key_stable_after_dedupe_on_load(self):
+        """Verifică: cheia persistă în JSON după prima generare, iar _dedupe la load nu rescrie niciodată
+        o cheie existentă (doar cheile noi pot primi sufix)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "tvtun.json"
+
+        # Faza 1: store gol, adăugăm două URL-uri cu același slug → prima ia cheia, a doua sufix -2
+        store = TvTunStore(path)
+        e1 = store.add("https://tvtun.com/canal/?url=slug-a")
+        e2 = store.add("https://tvtun.com/alt/?url=slug-a")
+        self.assertIsNotNone(e1)
+        self.assertIsNotNone(e2)
+        self.assertEqual(e1.key, "slug-a")
+        self.assertEqual(e2.key, "slug-a-2")
+        store.save()
+
+        # Cheile persistă în JSON
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        keys_in_json = [ch["key"] for ch in raw["channels"]]
+        self.assertIn("slug-a", keys_in_json)
+        self.assertIn("slug-a-2", keys_in_json)
+
+        # Faza 2: reload din fișier — cheile existente rămân neschimbate
+        store2 = TvTunStore(path)
+        store2.load()
+        keys_after_reload = [e.key for e in store2.entries]
+        self.assertEqual(keys_after_reload, ["slug-a", "slug-a-2"])
+
+        # Faza 3: adăugăm o a treia intrare cu același slug la store2
+        e3 = store2.add("https://tvtun.com/alt-2/?url=slug-a")
+        self.assertIsNotNone(e3)
+        self.assertEqual(e3.key, "slug-a-3")   # doar cheile NOU primesc sufix
+        store2.save()
+
+        # Faza 4: încă un reload — toate trei persistă
+        store3 = TvTunStore(path)
+        store3.load()
+        self.assertEqual([e.key for e in store3.entries], ["slug-a", "slug-a-2", "slug-a-3"])
 
     def test_field_mapping(self):
         entry = TvTunEntry(key="live1", url="https://tvtun.com/ch1", name="LiveCh", mode=MODE_LIVE, live_url="https://stream.com", live_referer="https://ref.com", status="ok", detail="det", last_scan="scan-time", last_check="check-time", last_ok="ok-time")
