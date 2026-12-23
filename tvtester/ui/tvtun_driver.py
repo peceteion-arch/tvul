@@ -637,8 +637,9 @@ class TvTunDriver:
                 )
                 self._spawn_check(entry)
             self.tab.refresh_row(key)
-            # Declanșează sincronizarea centrală doar pentru LIVE valid
-            if entry is not None and has_live and is_http_url(entry.live_url) and hasattr(self.app, "central_sync"):
+            # Declanșează sincronizarea centrală pentru orice schimbare relevantă a canalului
+            # (succes: stream nou; eșec: stare actualizată la server).
+            if entry is not None and hasattr(self.app, "central_sync"):
                 self.app.central_sync.sync_source("tvtun")
             return
 
@@ -668,6 +669,7 @@ class TvTunDriver:
                     f"{name}: scanarea {limit}/{limit} a eșuat ({reason}). Renunț pentru moment; "
                     f"reiau peste {format_wait(wait)}.",
                 )
+        self._maybe_sync_central()
         self.tab.refresh_row(key)
 
     # ---------- verificări HTTP (canale LIVE) ----------
@@ -854,6 +856,12 @@ class TvTunDriver:
     # --------------------------------------------------------
     # text pentru interfață
     # --------------------------------------------------------
+
+    def _maybe_sync_central(self) -> None:
+        """Declanșează o sincronizare centrală neblocantă pentru sursa «tvtun»."""
+        central = getattr(self.app, "central_sync", None)
+        if central is not None:
+            central.sync_source("tvtun")
 
     def row_status(self, entry: TvTunEntry) -> str:
         if entry.key in self.slots:

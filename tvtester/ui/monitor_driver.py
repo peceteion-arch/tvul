@@ -169,6 +169,7 @@ class MonitorDriver:
                 f"{name}: " + ("stream nou prins; îl verific." if changed else "același stream; îl verific."),
             )
             self._spawn_checks([key])
+            self._maybe_sync_central("canale_tv_net")
             return
 
         reason = result.get("reason") or "nimic prins"
@@ -185,6 +186,7 @@ class MonitorDriver:
                 f"{name}: captura {limit}/{limit} a eșuat ({reason}). Renunț pentru moment; "
                 f"reverific peste {format_wait(self._seconds_until_check(record))}.",
             )
+        self._maybe_sync_central("canale_tv_net")
         self.tab.refresh_row(key)
 
     # ---------- 2) verificări HTTP ----------
@@ -272,9 +274,18 @@ class MonitorDriver:
                 f"Eroare de rețea la verificarea «{name}» (internetul tău?). Nu pornesc reîmprospătări "
                 "pentru erori de rețea; reverific în 1-2 min.",
             )
+        # Monitorul a schibat o stare relevantă a canalului (dead/ok/network/retry/giveup):
+        # declanșează o sincronizare centrală (coalescing + rate-limiting în service).
+        self._maybe_sync_central("canale_tv_net")
         self.tab.refresh_row(key)
 
     # ---------- 3) o captură, doar dacă e permis ----------
+
+    def _maybe_sync_central(self, source_key: str) -> None:
+        """Declanșează o sincronizare centrală neblocantă, doar dacă serviciul există și e activ."""
+        central = getattr(self.app, "central_sync", None)
+        if central is not None:
+            central.sync_source(source_key)
 
     def _schedule_captures(self) -> None:
         if self.app.browser_state != "ready" or self.tab.manual_refresh_running():

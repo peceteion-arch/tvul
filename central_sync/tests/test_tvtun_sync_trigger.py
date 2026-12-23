@@ -103,14 +103,16 @@ class TestLiveScans(TvTunScanFinishedBase):
         self.finish(self.live("http://cdn.example/live.m3u8"))
         self.sync.assert_called_once_with("tvtun")
 
-    def test_live_invalid_url_does_not_sync(self):
+    def test_live_invalid_url_still_syncs(self):
+        # Pas 5: orice eșec/succes de refresh declanșează sync (starea canalului s-a schibat).
+        # Încă se declanșează sync_source; serverul va marca canalul missing dacă e cazul.
         self.finish(self.live("ftp://cdn.example/live.m3u8"))
-        self.sync.assert_not_called()
-        self.assertEqual(self.entry.live_url, "ftp://cdn.example/live.m3u8")  # scanarea a fost aplicată
+        self.sync.assert_called_once_with("tvtun")
+        self.assertEqual(self.entry.live_url, "ftp://cdn.example/live.m3u8")
 
-    def test_live_url_without_host_does_not_sync(self):
+    def test_live_url_without_host_still_syncs(self):
         self.finish(self.live("https:///live.m3u8"))
-        self.sync.assert_not_called()
+        self.sync.assert_called_once_with("tvtun")
 
     def test_manual_live_scan_also_syncs(self):
         self.finish(self.live("https://cdn.example/live.m3u8"), manual=True)
@@ -119,32 +121,34 @@ class TestLiveScans(TvTunScanFinishedBase):
 
 class TestNonSyncingOutcomes(TvTunScanFinishedBase):
 
-    def test_vod_with_programmes_does_not_sync(self):
+    def test_vod_with_programmes_still_syncs(self):
+        # Pas 5: orice schimbare de stare (VOD, LIVE, eșec) declanșează sync.
         result = {"reason": "", "channel_name": "Live 1", "mode": "VOD", "now_title": "", "now_time": "",
                   "live_url": "", "live_referer": "",
                   "vod": [{"prog_id": "p1", "title": "Program", "stream_url": "https://cdn.example/p1.m3u8"}]}
 
         self.finish(result)
 
-        self.sync.assert_not_called()
+        self.sync.assert_called_once_with("tvtun")
         self.assertEqual(self.entry.mode, MODE_VOD)
         self.assertEqual([i.prog_id for i in self.entry.items], ["p1"])
         self.spawn_vod.assert_called_once()           # ramura VOD reală a rulat
         self.spawn_check.assert_not_called()
 
-    def test_failed_result_does_not_sync(self):
+    def test_failed_result_still_syncs(self):
+        # Pas 5: eșecul refresh-ului TVTun declanșează tot sync (starea canalului s-a schibat).
         result = {"reason": "ceva n-a mers", "mode": "LIVE", "live_url": "", "vod": []}
 
         self.finish(result)
 
-        self.sync.assert_not_called()
+        self.sync.assert_called_once_with("tvtun")
         self.assertEqual(self.entry.status, "dead")
         self.assertEqual(self.entry.detail, "ceva n-a mers")
         self.tab.refresh_row.assert_called_once_with(KEY)
 
-    def test_exception_in_future_does_not_sync(self):
+    def test_exception_in_future_still_syncs(self):
         self.finish(exception=RuntimeError("engine căzut"))
-        self.sync.assert_not_called()
+        self.sync.assert_called_once_with("tvtun")
         self.assertIn("engine căzut", self.entry.detail)
 
     def test_cancelled_scan_does_not_sync(self):

@@ -100,9 +100,11 @@ class TestEmptySnapshotGuard(_GuardTestBase):
         self.sync_and_drain(CANALE)
         self.assertEqual(len(self._sends), 1)
 
-        # A doua execuție: forțăm payload gol
+        # A doua execuție: forțăm payload gol. Resetăm rate-limiting-ul ca triggerul
+        # să nu fie blocat de intervalul minim de 60s (Pas 5).
         adapter = self.service._registry.get(CANALE)
         adapter.collect_channels = lambda: []
+        self.service._last_sync_completed_at.clear()
         logs = self.sync_and_drain(CANALE)
 
         self.assertEqual(len(self._sends), 1, "al doilea payload gol nu se trimite")

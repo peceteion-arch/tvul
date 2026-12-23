@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import threading
+import time
 import queue
 from datetime import datetime, timezone
 from typing import Any, Optional, Dict
 
-from central_sync.client import CentralSyncClient, SyncConfig
+from central_sync.client import CentralSyncClient, SyncConfig, HTTPError
 from central_sync.orchestrator import CentralSyncOrchestrator
 from central_sync.sources.registry import SourceRegistry
 from central_sync.sources.canale_tv_net import CanaleTvNetAdapter
@@ -31,6 +33,15 @@ class CentralSyncService:
 
     ENV_API_URL = "TVTESTER_CENTRAL_API_URL"
     ENV_BEARER_TOKEN = "TVTESTER_CENTRAL_BEARER_TOKEN"
+
+    # Interval minim între două sincronizări ale aceleiași surse (rate-limiting triggere).
+    MIN_SYNC_INTERVAL_S: float = 60.0
+    # Sync periodic de siguranță: retrimite snapshotul complet la fiecare ~10 min.
+    PERIODIC_SYNC_INTERVAL_S: float = 600.0
+    # Retry pentru erori de rețea / 5xx: încercări maxime, delay bază (sec), multiplicator exponențial.
+    MAX_ATTEMPTS: int = 3
+    RETRY_BASE_DELAY_S: float = 1.0
+    RETRY_MULTIPLIER: float = 2.0
 
     def __init__(self, app: Any) -> None:
         self._app = app
@@ -51,6 +62,12 @@ class CentralSyncService:
         self._closing = False
         # Garda de snapshot gol: source_key -> numărul de canale trimise anterior.
         self._last_channel_counts: Dict[str, int] = {}
+        # Rate-limiting: source_key -> momentul (time.monotonic) la care s-a terminat ultima
+        # sincronizare. Un trigger nou înaintea MIN_SYNC_INTERVAL_S se ignoră.
+        self._last_sync_completed_at: Dict[str, float] = {}
+        # Sync periodic de siguranță.
+        self._periodic_thread: Optional[threading.Thread] = None
+        self._periodic_stop: Optional[threading.Event] = None
 
         self._configure()
 
@@ -100,6 +117,7 @@ class CentralSyncService:
             self._closing = True
             # O cerere de resincronizare încă neconsumată nu mai trebuie executată niciodată.
             self._rerun_requested.clear()
+            self._stop_periodic_locked()
 
     def drain_logs(self) -> list[tuple[str, str]]:
         """Preia mesajele din coadă (apelabil din thread-ul UI)."""
@@ -110,6 +128,62 @@ class CentralSyncService:
             except queue.Empty:
                 break
         return msgs
+
+    # --------------------------------------------------------
+    # Sync periodic de siguranță
+    # --------------------------------------------------------
+
+    def start_periodic_sync(self) -> None:
+        """Pornește timerul de siguranță (~10 min). Fără efect dacă serviciul e dezactivat.
+
+        Pornește un thread daemon care, la fiecare `PERIODIC_SYNC_INTERVAL_S`, trimitе
+        snapshotul complet pentru fiecare sursă înregistrată. Fără să blocheze UI-ul:
+        totul se desfășoară în thread-uri separate, iar `sync_source` e neblocant.
+        """
+        with self._lock:
+            if not self._enabled:
+                return
+            if self._periodic_thread is not None and self._periodic_thread.is_alive():
+                return
+            self._periodic_stop = threading.Event()
+            stop_event = self._periodic_stop
+            thread = threading.Thread(
+                target=self._periodic_loop,
+                args=(stop_event,),
+                name="central-sync-periodic",
+                daemon=True,
+            )
+            self._periodic_thread = thread
+            try:
+                thread.start()
+            except Exception as exc:  # noqa: BLE001
+                self._periodic_thread = None
+                self._periodic_stop = None
+                self._log_queue.put(("ERROR", f"Nu pot porni sync-ul periodic: {exc}"))
+
+    def _periodic_loop(self, stop_event: threading.Event) -> None:
+        """Bucla de siguranță: la fiecare interval, sincronizează toate sursele."""
+        # Așteptăm intervalul ÎNAINTE de prima trimitere, ca la pornire să nu
+        # suprimem sincronizarea imediată a unui trigger.
+        while not stop_event.wait(self.PERIODIC_SYNC_INTERVAL_S):
+            if self._closing or stop_event.is_set():
+                break
+            if self._registry is None:
+                continue
+            for adapter in self._registry.list_adapters():
+                self.sync_source(adapter.source_key)
+
+    def stop_periodic_sync(self) -> None:
+        """Oprește timerul periodic (apelabil din UI, fără să blocheze)."""
+        with self._lock:
+            self._stop_periodic_locked()
+
+    def _stop_periodic_locked(self) -> None:
+        """Oprește timerul periodic (cu `_lock` deja deținut)."""
+        if self._periodic_stop is not None:
+            self._periodic_stop.set()
+        self._periodic_thread = None
+        self._periodic_stop = None
 
     def sync_source(self, source_key: str, started_at: Optional[datetime] = None, finished_at: Optional[datetime] = None) -> None:
         """
@@ -122,6 +196,14 @@ class CentralSyncService:
 
             if self._active_workers.get(source_key):
                 self._rerun_requested[source_key] = True
+                return
+
+            # Interval minim între două sincronizări ale aceleiași surse: dacă ultima s-a
+            # terminat acum < MIN_SYNC_INTERVAL_S, ignorăm triggerul. Coalescing-ul de mai sus
+            # acoperă deja cazul în care un worker rulează; aceasta e o a doua gardă pentru
+            # triggerii frecvenți (monitorul) care s-ar else supraîncărca serverul.
+            last_completed = self._last_sync_completed_at.get(source_key)
+            if last_completed is not None and (time.monotonic() - last_completed) < self.MIN_SYNC_INTERVAL_S:
                 return
 
             thread = threading.Thread(
@@ -154,8 +236,11 @@ class CentralSyncService:
                 # Executăm sincronizarea
                 self._run_one_sync(source_key, start, end)
 
-                # Decizia de reluare sau eliberare a slotului trebuie să fie ATOMICĂ
+                # Înregistrăm momentul final pentru rate-limiting (chiar și la eroare, ca să nu
+                # lovim serverul în rafală). Deoarece trebuie să fie atomic cu decizia de mai jos,
+                # ambele operații se fac într-o singură secțiune critică.
                 with self._lock:
+                    self._last_sync_completed_at[source_key] = time.monotonic()
                     if self._rerun_requested.get(source_key) and not self._closing:
                         self._rerun_requested[source_key] = False
                         # Resetăm timpii pentru a folosi starea curentă în resync
@@ -170,34 +255,85 @@ class CentralSyncService:
                 self._active_threads.discard(threading.current_thread())
 
     def _run_one_sync(self, source_key: str, started_at: Optional[datetime], finished_at: Optional[datetime]) -> None:
-        """O singură execuție de payload + send."""
-        try:
-            if self._registry is None or self._client is None:
+        """O singură execuție de payload + send, cu retry pe erori tranzitorii (timeout/conectare/5xx).
+
+        - `TimeoutError` / `ConnectionError` / HTTP 5xx → până la `MAX_ATTEMPTS` încercări,
+          cu backoff exponențial + jitter (fără a bloca UI-ul: e un worker în fundal).
+        - HTTP 4xx → NU se reîncearcă (eroare permanentă); se loghează clar, fără corpul răspunsului.
+        - Fără coadă persistentă: dacă toate încercările eșuează, payload-ul se reconstruiește
+          din starea locală la următorul trigger (monitor / periodic).
+        """
+        if self._registry is None or self._client is None:
+            return
+
+        now = datetime.now(timezone.utc)
+        s = started_at or now
+        f = finished_at or now
+
+        adapter = self._registry.get(source_key)
+        payload = adapter.build_payload(s, f)
+
+        # Garda de snapshot gol: nu trimite un payload cu 0 canale dacă store-ul local
+        # are intrări (ar marca toate canalele existente ca missing în baza centrală).
+        channel_count = len(payload.get("channels", []))
+        if channel_count == 0 and (adapter.store_has_entries() or self._last_channel_counts.get(source_key, 0) > 0):
+            self._log_queue.put((
+                "WARNING",
+                f"Snapshot gol pentru {source_key} (store local: {adapter.store_has_entries()}); "
+                f"sincronizarea a fost anulată pentru a nu marca toate canalele ca lipsă."
+            ))
+            return
+
+        last_exc: Exception | None = None
+        for attempt in range(self.MAX_ATTEMPTS):
+            try:
+                self._client.send_sync_payload(payload)
+            except HTTPError as exc:
+                if exc.status_code < 500:
+                    # 4xx: eroare permanentă, nu are rost să reîncercăm.
+                    self._log_queue.put((
+                        "ERROR",
+                        f"Sincronizare {source_key}: HTTP {exc.status_code} (cerinție respinsă de server), "
+                        f"fără retry.",
+                    ))
+                    return
+                # 5xx: eroare tranzitorie, reîncercăm mai jos.
+                last_exc = exc
+            except (TimeoutError, ConnectionError) as exc:
+                last_exc = exc
+            except Exception as exc:  # noqa: BLE001
+                # Erori neașteptate (bug, eroare de rețea nedefinită, etc.) se loghează
+                # fără retry; la următorul trigger se reconstruiește payloadul.
+                self._log_queue.put((
+                    "ERROR",
+                    f"Eroare sincronizare {source_key}: {exc}",
+                ))
+                return
+            else:
+                # Succes.
+                self._last_channel_counts[source_key] = channel_count
+                self._log_queue.put(("INFO", f"Sincronizare finalizată pentru {source_key}."))
                 return
 
-            now = datetime.now(timezone.utc)
-            s = started_at or now
-            f = finished_at or now
-
-            adapter = self._registry.get(source_key)
-            payload = adapter.build_payload(s, f)
-
-            # Garda de snapshot gol: nu trimite un payload cu 0 canale dacă store-ul local
-            # are intrări (ar marca toate canalele existente ca missing în baza centrală).
-            channel_count = len(payload.get("channels", []))
-            if channel_count == 0 and (adapter.store_has_entries() or self._last_channel_counts.get(source_key, 0) > 0):
+            # Retry cu backoff exponențial + jitter.
+            if attempt < self.MAX_ATTEMPTS - 1:
+                delay = self.RETRY_BASE_DELAY_S * (self.RETRY_MULTIPLIER ** attempt)
+                delay *= random.uniform(0.5, 1.5)
                 self._log_queue.put((
                     "WARNING",
-                    f"Snapshot gol pentru {source_key} (store local: {adapter.store_has_entries()}); "
-                    f"sincronizarea a fost anulată pentru a nu marca toate canalele ca lipsă."
+                    f"Sincronizare {source_key}: încercare {attempt + 1}/{self.MAX_ATTEMPTS} eșuată "
+                    f"({type(last_exc).__name__ if last_exc else 'unknown'}); reîncerc peste {delay:.1f}s.",
+                ))
+                time.sleep(delay)
+                continue
+            else:
+                self._log_queue.put((
+                    "ERROR",
+                    f"Sincronizare {source_key}: toate cele {self.MAX_ATTEMPTS} încercări au eșuat "
+                    f"({type(last_exc).__name__ if last_exc else 'unknown'}); se va reîncerca la următorul trigger.",
                 ))
                 return
 
-            self._client.send_sync_payload(payload)
-            self._last_channel_counts[source_key] = channel_count
-            self._log_queue.put(("INFO", f"Sincronizare finalizată pentru {source_key}."))
-        except Exception as exc:  # noqa: BLE001
-            self._log_queue.put(("ERROR", f"Eroare sincronizare {source_key}: {exc}"))
 
     def _worker_alive(self) -> bool:
         """Verificare neblocantă a existenței thread-urilor active."""
