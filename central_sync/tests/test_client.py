@@ -12,9 +12,26 @@ class TestCentralSyncClient(unittest.TestCase):
         self.payload = {"scan_id": "123", "data": "test"}
 
     # 1. URL Validation Tests
-    def test_url_http_rejected(self):
+    def test_url_http_rejected_for_non_local_host(self):
         with self.assertRaises(ValueError):
             CentralSyncClient(SyncConfig("http://api.com", "t"))
+
+    def test_url_http_allowed_for_localhost(self):
+        # Pas 7: HTTP e permis pentru localhost (test local, fără TLS).
+        for url in ("http://localhost", "http://localhost:8080",
+                    "http://127.0.0.1", "http://127.0.0.1:8080",
+                    "http://[::1]", "http://[::1]:8080"):
+            with self.subTest(url=url):
+                client = CentralSyncClient(SyncConfig(url, "t"))
+                self.assertIsNotNone(client)
+
+    def test_url_https_allowed_for_localhost(self):
+        client = CentralSyncClient(SyncConfig("https://localhost", "t"))
+        self.assertIsNotNone(client)
+
+    def test_url_https_allowed_for_regular_host(self):
+        client = CentralSyncClient(SyncConfig("https://api.example.com", "t"))
+        self.assertIsNotNone(client)
 
     def test_url_no_hostname(self):
         with self.assertRaises(ValueError):

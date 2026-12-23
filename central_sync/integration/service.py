@@ -99,7 +99,14 @@ class CentralSyncService:
             )
         )
 
-        client = CentralSyncClient(SyncConfig(api_url=api_url, bearer_token=token))
+        try:
+            client = CentralSyncClient(SyncConfig(api_url=api_url, bearer_token=token))
+        except ValueError as exc:
+            # URL invalid (ex: http:// pe host ne-local) → serviciul rămâne dezactivat,
+            # se loghează clar, fără crash.
+            self._log_queue.put(("ERROR", f"Configurație central_sync invalidă: {exc}"))
+            return
+
         orchestrator = CentralSyncOrchestrator(registry, client)
 
         self._registry = registry

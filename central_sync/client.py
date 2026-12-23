@@ -25,6 +25,17 @@ from tvtester import __version__ as SCANNER_VERSION
 
 logger = logging.getLogger(__name__)
 
+# Hostname-uri locale pe care e permis HTTP (fără TLS) pentru testare locală.
+# Orice alt host rămâne obligatoriu HTTPS (cerința de securitate a proiectului).
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_local_host(hostname: str | None) -> bool:
+    """True doar pentru hostname-uri locale cunoscute; folosit la validarea schemei."""
+    if not hostname:
+        return False
+    return hostname.lower() in _LOCAL_HOSTS
+
 
 @dataclass(frozen=True)
 class SyncConfig:
@@ -35,26 +46,32 @@ class SyncConfig:
 
 class CentralSyncClient:
     """Client local pentru transmiterea payload-ului către API-ul central."""
-    
+
     # Endpoint-ul standard pentru sincronizare
     SYNC_ENDPOINT = "/api/scanner/sync"
-    
+
     def __init__(self, config: SyncConfig):
         if not isinstance(config.api_url, str) or not config.api_url.strip():
             raise ValueError("api_url must be a non-empty string")
         if not isinstance(config.bearer_token, str) or not config.bearer_token.strip():
             raise ValueError("bearer_token must be a non-empty string")
-        
+
         parsed = urlparse(config.api_url)
-        if parsed.scheme != "https":
-            raise ValueError("Only HTTPS is allowed.")
+        # Doar HTTPS, EXCEPTAND pentru localhost/127.0.0.1/::1 (test local, fără TLS).
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("Only HTTP/HTTPS schemes are allowed.")
+        if parsed.scheme == "http" and not _is_local_host(parsed.hostname):
+            raise ValueError(
+                "HTTP is only allowed for localhost/127.0.0.1/::1; "
+                "all other hosts must use HTTPS."
+            )
         if not parsed.hostname:
             raise ValueError("API URL must have a hostname.")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("API URL cannot contain credentials, query parameters or fragments.")
-        
+
         self.config = config
-        logger.debug("CentralSyncClient initialized")
+        logger.debug("CentralSyncClient initialized for %s", parsed.hostname)
     
     def send_sync_payload(self, payload_dict: dict[str, Any]) -> dict[str, Any]:
         """
