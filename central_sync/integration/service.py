@@ -17,11 +17,13 @@ from datetime import datetime, timezone
 from typing import Any, Optional, Dict
 
 from central_sync.client import CentralSyncClient, SyncConfig, HTTPError
+from central_sync.integration.wanted import WantedPoller
 from central_sync.orchestrator import CentralSyncOrchestrator
 from central_sync.sources.registry import SourceRegistry
 from central_sync.sources.canale_tv_net import CanaleTvNetAdapter
 from central_sync.sources.tvtun import TvtunAdapter
 from tvtester.catalog.monitor import policy_from_settings
+from tvtester.catalog.entries import RECHECK_OFF
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ class CentralSyncService:
 
     ENV_API_URL = "TVTESTER_CENTRAL_API_URL"
     ENV_BEARER_TOKEN = "TVTESTER_CENTRAL_BEARER_TOKEN"
+    ENV_WANTED_SECONDS = "TVTESTER_CENTRAL_WANTED_SECONDS"
 
     # Interval minim între două sincronizări ale aceleiași surse (rate-limiting triggere).
     MIN_SYNC_INTERVAL_S: float = 60.0
@@ -68,6 +71,8 @@ class CentralSyncService:
         # Sync periodic de siguranță.
         self._periodic_thread: Optional[threading.Thread] = None
         self._periodic_stop: Optional[threading.Event] = None
+        # Polling coada de «wanted».
+        self._wanted_poller: Optional[WantedPoller] = None
 
         self._configure()
 
@@ -114,9 +119,86 @@ class CentralSyncService:
         self._orchestrator = orchestrator
         self._enabled = True
 
+        # Polling coada de «wanted»: e opțional, pornit la crearea serviciului dacă e
+        # activat prin env. Fără acest modul, comportamentul rămâne identic cu cel existent.
+        wanted_seconds = os.environ.get(self.ENV_WANTED_SECONDS, "").strip()
+        self._wanted_seconds = self._parse_wanted_seconds(wanted_seconds)
+        if self._wanted_seconds > 0:
+            self._wanted_poller = WantedPoller(
+                client=client,
+                apply_wanted=self._apply_wanted_channel,
+                interval_s=self._wanted_seconds,
+            )
+            self._wanted_poller.start()
+
+    @staticmethod
+    def _parse_wanted_seconds(raw: str) -> float:
+        """Interpretează `TVTESTER_CENTRAL_WANTED_SECONDS`: implicit 30, 0 = off, <0 = invalid."""
+        from central_sync.integration.wanted import DEFAULT_WANTED_INTERVAL_S
+        if not raw:
+            return DEFAULT_WANTED_INTERVAL_S
+        try:
+            value = float(raw)
+        except ValueError:
+            return 0.0  # valoare invalidă → dezactivat, fără crash.
+        return max(0.0, value)
+
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    def start_wanted_polling(self) -> None:
+        """Pornește polling-ul cozei de «wanted» (dacă e activat prin env)."""
+        if self._wanted_poller is not None:
+            self._wanted_poller.start()
+
+    def stop_wanted_polling(self) -> None:
+        """Opresc polling-ul «wanted» (apelabil la închidere, fără să blocheze UI)."""
+        if self._wanted_poller is not None:
+            self._wanted_poller.stop()
+
+    # --------------------------------------------------------
+    # «Wanted» → forțarea prioritizării unei reîmprospetări
+    # --------------------------------------------------------
+
+    def _apply_wanted_channel(self, source: str, source_channel_key: str, now_iso: str) -> bool:
+        """Forțează reîmprospătarea PRIORITARĂ pentru un canal din coada de «wanted».
+
+        Folosește mecanismul EXISTENT al monitorului (refresh_due = acum) — NU duplică
+        logica de captură Chrome. Întoarce True dacă canalul e cunoscut și activ; False
+        dacă e necunoscut, oprit (enabled=False) sau excludere de monitorizare (recheck_min=-1).
+        """
+        if source == "canale_tv_net":
+            entry = self._app.catalog.get(source_channel_key)
+            if entry is None:
+                return False
+            record = self._app.streams.get(source_channel_key)
+            if record is None:
+                return False
+            # Canale oprite / excluse din monitorizare nu se reîmprospătează.
+            if not entry.enabled or entry.recheck_min == RECHECK_OFF:
+                return False
+            # Forțăm o verificare imediată: următoarea rundă a monitorului o vede datorată.
+            record.next_check = now_iso
+            record.refresh_due = now_iso
+            return True
+
+        if source == "tvtun":
+            tvtun_store = getattr(self._app, "tvtun", None)
+            if tvtun_store is None:
+                return False
+            entry = tvtun_store.get(source_channel_key)
+            if entry is None:
+                return False
+            # Doar LIVE se servește; VOD rămâne exclus din coada de «wanted».
+            if entry.mode != "LIVE" or not entry.enabled or entry.recheck_min == RECHECK_OFF:
+                return False
+            entry.next_check = now_iso
+            entry.refresh_due = now_iso
+            return True
+
+        # Sursă necunoscută → ignorăm (log debug în poller).
+        return False
 
     def mark_closing(self) -> None:
         """Oprește acceptarea de noi sincronizări și anulează resincronizările în așteptare."""
@@ -125,15 +207,22 @@ class CentralSyncService:
             # O cerere de resincronizare încă neconsumată nu mai trebuie executată niciodată.
             self._rerun_requested.clear()
             self._stop_periodic_locked()
+        # Opresc polling-ul «wanted» (fără să țin lock-ul: e un thread independent).
+        self.stop_wanted_polling()
 
     def drain_logs(self) -> list[tuple[str, str]]:
-        """Preia mesajele din coadă (apelabil din thread-ul UI)."""
+        """Preia mesajele din coadă (apelabil din thread-ul UI).
+
+        Include log-urile serviciului și ale polling-ului «wanted» (dacă rulează).
+        """
         msgs = []
         while True:
             try:
                 msgs.append(self._log_queue.get_nowait())
             except queue.Empty:
                 break
+        if self._wanted_poller is not None:
+            msgs.extend(self._wanted_poller.drain_logs())
         return msgs
 
     # --------------------------------------------------------

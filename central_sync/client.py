@@ -49,6 +49,8 @@ class CentralSyncClient:
 
     # Endpoint-ul standard pentru sincronizare
     SYNC_ENDPOINT = "/api/scanner/sync"
+    # Endpoint pentru coada de «wanted» (canale cerute cu stream expirat/lipsă).
+    WANTED_ENDPOINT = "/api/scanner/wanted"
 
     def __init__(self, config: SyncConfig):
         if not isinstance(config.api_url, str) or not config.api_url.strip():
