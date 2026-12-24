@@ -187,3 +187,12 @@ class TestAwaitShutdown(AppTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPeriodicSyncIsWired(unittest.TestCase):
+    """Regresie: `start_periodic_sync()` exista, dar nu era apelat nicăieri în aplicație."""
+
+    def test_app_starts_periodic_sync_after_creating_the_service(self):
+        source = (Path(__file__).resolve().parents[2] / "tvtester" / "ui" / "app.py").read_text(encoding="utf-8")
+        create = source.index("self.central_sync = CentralSyncService(self)")
+        self.assertIn("self.central_sync.start_periodic_sync()", source[create:create + 400])

@@ -181,30 +181,77 @@ class TestRateLimiting(unittest.TestCase):
         self.service.mark_closing()
         join_workers(self.service)
 
-    def test_second_trigger_within_60s_is_ignored(self):
-        """Doi triggeri la < 60s → doar primul se trimite."""
+    def _wait_for(self, predicate, timeout: float = 5.0) -> bool:
+        import time as _t
+        deadline = _t.monotonic() + timeout
+        while _t.monotonic() < deadline:
+            if predicate():
+                return True
+            _t.sleep(0.02)
+        return predicate()
+
+    def test_second_trigger_within_interval_is_deferred_not_lost(self):
+        """Un trigger venit prea devreme nu se pierde: rulează la sfârșitul ferestrei."""
+        self.service.MIN_SYNC_INTERVAL_S = 0.4
         self.service.sync_source(CANALE)
         join_workers(self.service)
         self.assertEqual(len(self._sends), 1)
 
-        # Al doilea trigger înaintea MIN_SYNC_INTERVAL_S → ignorat.
+        self.service.sync_source(CANALE)         # imediat după: în fereastră
+        join_workers(self.service)
+        self.assertEqual(len(self._sends), 1, "nu se trimite imediat (rate-limiting)")
+
+        self.assertTrue(self._wait_for(lambda: len(self._sends) == 2),
+                        "triggerul amânat trebuie să ruleze după fereastră")
+
+    def test_burst_of_triggers_coalesces_into_one_deferred_sync(self):
+        self.service.MIN_SYNC_INTERVAL_S = 0.4
         self.service.sync_source(CANALE)
         join_workers(self.service)
-        self.assertEqual(len(self._sends), 1, "al doilea trigger < 60s ignorat")
+        for _ in range(10):
+            self.service.sync_source(CANALE)
+        self.assertTrue(self._wait_for(lambda: len(self._sends) == 2))
+        import time as _t
+        _t.sleep(0.7)                            # niciun alt sync nu mai e programat
+        join_workers(self.service)
+        self.assertEqual(len(self._sends), 2, "10 triggere în fereastră = o singură trimitere amânată")
 
-    def test_trigger_after_60s_is_allowed(self):
-        """După 60s, un nou trigger e permis."""
+    def test_deferred_sync_sends_the_latest_local_state(self):
+        """Starea se citește la rulare, nu la momentul triggerului."""
+        self.service.MIN_SYNC_INTERVAL_S = 0.4
+        self.service.sync_source(CANALE)
+        join_workers(self.service)
+
+        self.app.streams.get("ch1").status = "dead"
+        self.service.sync_source(CANALE)
+        self.assertTrue(self._wait_for(lambda: len(self._sends) == 2))
+        stream = self._sends[1]["channels"][0]["streams"][0]
+        self.assertEqual(stream["status"], "dead")
+
+    def test_mark_closing_cancels_deferred_sync(self):
+        self.service.MIN_SYNC_INTERVAL_S = 0.3
+        self.service.sync_source(CANALE)
+        join_workers(self.service)
+        self.service.sync_source(CANALE)         # amânat
+        self.service.mark_closing()
+        import time as _t
+        _t.sleep(0.6)
+        self.assertEqual(len(self._sends), 1, "după închidere nu mai pleacă nimic")
+        self.assertEqual(self.service._deferred_timers, {})
+
+    def test_trigger_after_interval_runs_immediately(self):
+        """După fereastră, un trigger nou rulează imediat (fără amânare)."""
         self.service.sync_source(CANALE)
         join_workers(self.service)
         self.assertEqual(len(self._sends), 1)
 
-        # Simulăm trecerea a 60s.
         last = self.service._last_sync_completed_at[CANALE]
         self.service._last_sync_completed_at[CANALE] = last - self.service.MIN_SYNC_INTERVAL_S - 1
 
         self.service.sync_source(CANALE)
         join_workers(self.service)
-        self.assertEqual(len(self._sends), 2, "după 60s, al doilea trigger e permis")
+        self.assertEqual(len(self._sends), 2)
+        self.assertEqual(self.service._deferred_timers, {})
 
 
 class TestPeriodicSync(unittest.TestCase):

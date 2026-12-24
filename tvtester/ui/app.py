@@ -46,6 +46,8 @@ class App:
         self.events: "queue.Queue[Event]" = queue.Queue()
         self.browser = BrowserEngine(self.events)
         self.central_sync = CentralSyncService(self)
+        # Sync periodic de siguranță (~10 min). Fără efect dacă variabilele de mediu lipsesc.
+        self.central_sync.start_periodic_sync()
         self._central_sync_drain_running = False
         self.browser_state = "starting"
         self._closing = False

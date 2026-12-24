@@ -55,7 +55,9 @@ class TestApplyWantedChannel(unittest.TestCase):
         self.service.mark_closing()
         join_workers(self.service)
 
-    def test_canale_known_active_forces_refresh(self):
+    def test_canale_known_active_requests_immediate_check(self):
+        """Cerem o VERIFICARE imediată (ieftină), nu o captură Chrome: `refresh_due` rămâne gol,
+        iar monitorul escaladează singur la reîmprospătare dacă streamul e într-adevăr mort."""
         key = "ch1"
         record = self.app.streams.get(key)
         assert record is not None
@@ -63,8 +65,25 @@ class TestApplyWantedChannel(unittest.TestCase):
 
         ok = self.service._apply_wanted_channel(CANALE, key, "2026-01-01T00:00:00Z")
         self.assertTrue(ok)
-        self.assertEqual(record.refresh_due, "2026-01-01T00:00:00Z")
         self.assertEqual(record.next_check, "2026-01-01T00:00:00Z")
+        self.assertEqual(record.refresh_due, "", "wanted nu are voie să forțeze o captură completă")
+
+    def test_canale_refresh_already_in_progress_is_left_untouched(self):
+        key = "ch1"
+        record = self.app.streams.get(key)
+        assert record is not None
+        record.refresh_due = "2025-12-31T00:00:00Z"
+        record.next_check = "2026-06-01T00:00:00Z"
+
+        ok = self.service._apply_wanted_channel(CANALE, key, "2026-01-01T00:00:00Z")
+        self.assertTrue(ok)
+        self.assertEqual(record.refresh_due, "2025-12-31T00:00:00Z")
+        self.assertEqual(record.next_check, "2026-06-01T00:00:00Z")
+
+    def test_canale_without_stream_record_returns_false(self):
+        """Canal fără nicio captură anterioară: monitorul lucrează doar pe înregistrări existente."""
+        self.app.streams.drop("ch1")
+        self.assertFalse(self.service._apply_wanted_channel(CANALE, "ch1", "now"))
 
     def test_canale_unknown_key_returns_false(self):
         ok = self.service._apply_wanted_channel(CANALE, "does-not-exist", "now")
@@ -82,7 +101,7 @@ class TestApplyWantedChannel(unittest.TestCase):
         ok = self.service._apply_wanted_channel(CANALE, key, "now")
         self.assertFalse(ok)
 
-    def test_tvtun_live_active_forces_refresh(self):
+    def test_tvtun_live_active_requests_immediate_check(self):
         key = "tv1"
         entry = self.app.tvtun.get(key)
         assert entry is not None
@@ -91,7 +110,8 @@ class TestApplyWantedChannel(unittest.TestCase):
 
         ok = self.service._apply_wanted_channel(TVTUN, key, "2026-01-01T00:00:00Z")
         self.assertTrue(ok)
-        self.assertEqual(entry.refresh_due, "2026-01-01T00:00:00Z")
+        self.assertEqual(entry.next_check, "2026-01-01T00:00:00Z")
+        self.assertEqual(entry.refresh_due, "", "wanted nu are voie să forțeze o scanare completă")
 
     def test_tvtun_vod_not_forced(self):
         key = "tv1"
@@ -179,12 +199,46 @@ class TestWantedPollerCore(unittest.TestCase):
         self.assertEqual(self.applied, ["canale_tv_net/ch1", "tvtun/tv1"])
         self.assertEqual(self.poller._current_backoff_s, 0.0)
 
-    def test_poll_once_4xx_no_backoff(self):
-        self.poller._fetch_wanted = lambda: (_ for _ in ()).throw(HTTPError(404, "not found"))
-        self.poller._poll_once()
-        # 4xx nu backoff-uită la intervalul normal (backoff 0 = interval normal).
-        self.assertEqual(self.poller._current_backoff_s, 0.0)
+    def test_poll_once_4xx_waits_longer_and_logs_once(self):
+        """4xx (ex. 401 token greșit) nu se repară singur: așteptare lungă, un singur mesaj."""
+        from central_sync.integration.wanted import CLIENT_ERROR_WAIT_S
+        self.poller._fetch_wanted = lambda: (_ for _ in ()).throw(HTTPError(401, "unauthorized"))
+        for _ in range(5):
+            self.poller._poll_once()
+        self.assertEqual(self.poller._current_backoff_s, CLIENT_ERROR_WAIT_S)
         self.assertEqual(self.applied, [])
+        logs = [msg for _lvl, msg in self.poller.drain_logs() if "401" in msg]
+        self.assertEqual(len(logs), 1, "aceeași eroare 4xx nu se loghează la fiecare rundă")
+
+    def test_poll_once_4xx_logs_again_for_a_different_code_and_after_recovery(self):
+        err = {"code": 401}
+
+        def fetch():
+            if err["code"] is None:
+                return {"status": "ok", "channels": []}
+            raise HTTPError(err["code"], "x")
+
+        self.poller._fetch_wanted = fetch
+        self.poller._poll_once()
+        err["code"] = 403
+        self.poller._poll_once()
+        err["code"] = None                       # server-ul a revenit
+        self.poller._poll_once()
+        self.assertEqual(self.poller._current_backoff_s, 0.0)
+        err["code"] = 401                        # aceeași eroare ca prima dată, după recuperare
+        self.poller._poll_once()
+        msgs = [m for _l, m in self.poller.drain_logs() if "HTTP" in m]
+        self.assertEqual([("401" in m, "403" in m) for m in msgs],
+                         [(True, False), (False, True), (True, False)])
+
+    def test_backoff_doubles_exactly_once_per_failure(self):
+        """Regresie: `_next_backoff()` era apelat de două ori per eroare (creștere x4)."""
+        self.poller._fetch_wanted = lambda: (_ for _ in ()).throw(HTTPError(503, "busy"))
+        seen = []
+        for _ in range(4):
+            self.poller._poll_once()
+            seen.append(self.poller._current_backoff_s)
+        self.assertEqual(seen, [2.0, 4.0, 8.0, 16.0])
 
     def test_poll_once_5xx_backs_off(self):
         self.poller._fetch_wanted = lambda: (_ for _ in ()).throw(HTTPError(503, "busy"))

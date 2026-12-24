@@ -24,6 +24,7 @@ from central_sync.sources.canale_tv_net import CanaleTvNetAdapter
 from central_sync.sources.tvtun import TvtunAdapter
 from tvtester.catalog.monitor import policy_from_settings
 from tvtester.catalog.entries import RECHECK_OFF
+from tvtester.catalog.tvtun_store import MODE_LIVE
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,9 @@ class CentralSyncService:
         # Rate-limiting: source_key -> momentul (time.monotonic) la care s-a terminat ultima
         # sincronizare. Un trigger nou înaintea MIN_SYNC_INTERVAL_S se ignoră.
         self._last_sync_completed_at: Dict[str, float] = {}
+        # Trailing-edge: un trigger venit prea devreme NU se pierde, ci se amână până la
+        # sfârșitul ferestrei. source_key -> Timer în așteptare (cel mult unul per sursă).
+        self._deferred_timers: Dict[str, threading.Timer] = {}
         # Sync periodic de siguranță.
         self._periodic_thread: Optional[threading.Thread] = None
         self._periodic_stop: Optional[threading.Event] = None
@@ -178,9 +182,13 @@ class CentralSyncService:
             # Canale oprite / excluse din monitorizare nu se reîmprospătează.
             if not entry.enabled or entry.recheck_min == RECHECK_OFF:
                 return False
-            # Forțăm o verificare imediată: următoarea rundă a monitorului o vede datorată.
-            record.next_check = now_iso
-            record.refresh_due = now_iso
+            # Cerem o VERIFICARE imediată (HTTP, ieftină), nu o captură Chrome: dacă streamul
+            # e într-adevăr mort, monitorul escaladează singur la reîmprospătare (refresh_due),
+            # cu ritmul și limitele lui. A seta direct `refresh_due` ar sări peste verificare
+            # și ar forța o captură completă chiar și pentru un stream sănătos.
+            # O înregistrare cu `refresh_due` deja setat e deja în curs de reîmprospătare.
+            if not record.refresh_due:
+                record.next_check = now_iso
             return True
 
         if source == "tvtun":
@@ -191,10 +199,11 @@ class CentralSyncService:
             if entry is None:
                 return False
             # Doar LIVE se servește; VOD rămâne exclus din coada de «wanted».
-            if entry.mode != "LIVE" or not entry.enabled or entry.recheck_min == RECHECK_OFF:
+            if entry.mode != MODE_LIVE or not entry.enabled or entry.recheck_min == RECHECK_OFF:
                 return False
-            entry.next_check = now_iso
-            entry.refresh_due = now_iso
+            # La fel ca la Canale-TV: verificare imediată; escaladarea la scanare o face monitorul.
+            if not entry.refresh_due:
+                entry.next_check = now_iso
             return True
 
         # Sursă necunoscută → ignorăm (log debug în poller).
@@ -206,6 +215,9 @@ class CentralSyncService:
             self._closing = True
             # O cerere de resincronizare încă neconsumată nu mai trebuie executată niciodată.
             self._rerun_requested.clear()
+            for timer in self._deferred_timers.values():
+                timer.cancel()
+            self._deferred_timers.clear()
             self._stop_periodic_locked()
         # Opresc polling-ul «wanted» (fără să țin lock-ul: e un thread independent).
         self.stop_wanted_polling()
@@ -281,10 +293,22 @@ class CentralSyncService:
         self._periodic_thread = None
         self._periodic_stop = None
 
-    def sync_source(self, source_key: str, started_at: Optional[datetime] = None, finished_at: Optional[datetime] = None) -> None:
+    def sync_source(
+        self,
+        source_key: str,
+        started_at: Optional[datetime] = None,
+        finished_at: Optional[datetime] = None,
+        force: bool = False,
+    ) -> None:
         """
         Declanșează sincronizarea unei surse.
-        Dacă un worker rulează deja, marchează necesitatea unei resincronizări la final.
+
+        - Dacă un worker rulează deja, marchează necesitatea unei resincronizări la final.
+        - Dacă ultima sincronizare s-a terminat acum < MIN_SYNC_INTERVAL_S, triggerul NU se
+          pierde: se programează o singură sincronizare la sfârșitul ferestrei (trailing-edge).
+          Starea locală se citește în momentul rulării, deci câte triggere vin între timp
+          se contopesc într-o singură trimitere, cu datele cele mai noi.
+        - `force=True` ignoră fereastra (folosit doar de timerul de amânare).
         """
         with self._lock:
             if not self._enabled or self._closing:
@@ -298,9 +322,18 @@ class CentralSyncService:
             # terminat acum < MIN_SYNC_INTERVAL_S, ignorăm triggerul. Coalescing-ul de mai sus
             # acoperă deja cazul în care un worker rulează; aceasta e o a doua gardă pentru
             # triggerii frecvenți (monitorul) care s-ar else supraîncărca serverul.
-            last_completed = self._last_sync_completed_at.get(source_key)
-            if last_completed is not None and (time.monotonic() - last_completed) < self.MIN_SYNC_INTERVAL_S:
-                return
+            if not force:
+                last_completed = self._last_sync_completed_at.get(source_key)
+                if last_completed is not None:
+                    remaining = self.MIN_SYNC_INTERVAL_S - (time.monotonic() - last_completed)
+                    if remaining > 0:
+                        self._defer_locked(source_key, remaining)
+                        return
+
+            # Pornim acum: o amânare în așteptare ar deveni redundantă.
+            pending = self._deferred_timers.pop(source_key, None)
+            if pending is not None:
+                pending.cancel()
 
             thread = threading.Thread(
                 target=self._worker_loop,
@@ -324,6 +357,28 @@ class CentralSyncService:
                 self._log_queue.put(("ERROR", f"Nu pot porni sincronizarea {source_key}: {exc}"))
                 return
             self._active_threads.add(thread)
+
+    def _defer_locked(self, source_key: str, remaining: float) -> None:
+        """Programează sincronizarea amânată (cu `_lock` deținut). Cel mult un timer per sursă."""
+        if source_key in self._deferred_timers:
+            return
+        # Mică marjă peste fereastră, ca la declanșare `remaining` să fie sigur <= 0.
+        timer = threading.Timer(remaining + 0.05, self._deferred_fire, args=(source_key,))
+        timer.daemon = True
+        self._deferred_timers[source_key] = timer
+        try:
+            timer.start()
+        except Exception as exc:  # noqa: BLE001
+            self._deferred_timers.pop(source_key, None)
+            self._log_queue.put(("ERROR", f"Nu pot programa sincronizarea amânată {source_key}: {exc}"))
+
+    def _deferred_fire(self, source_key: str) -> None:
+        """Apelat de timer: rulează sincronizarea amânată (dacă aplicația nu se închide)."""
+        with self._lock:
+            self._deferred_timers.pop(source_key, None)
+            if self._closing:
+                return
+        self.sync_source(source_key, force=True)
 
     def _worker_loop(self, source_key: str, start: Optional[datetime], end: Optional[datetime]) -> None:
         """Execută sincronizarea și gestionează coalescing-ul."""

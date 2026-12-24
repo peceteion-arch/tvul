@@ -254,6 +254,9 @@ class ServiceTestCase(unittest.TestCase):
                CentralSyncService.ENV_BEARER_TOKEN: "token"}
         with mock.patch.dict(os.environ, env, clear=True):
             service = cls(self.app)
+        # Testele de coalescing verifică corectitudinea cozii, nu limita de 60 s între sync-uri
+        # (aceea are teste proprii în test_retry_and_triggers.py).
+        service.MIN_SYNC_INTERVAL_S = 0.0
         probe = Probe(service)
         self._services.append(service)
         self._probes.append(probe)

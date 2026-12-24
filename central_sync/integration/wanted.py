@@ -40,6 +40,8 @@ WANTED_ENV_SECONDS = "TVTESTER_CENTRAL_WANTED_SECONDS"
 DEFAULT_WANTED_INTERVAL_S = 30.0
 # Limita de backoff maxim la eroare (ca să nu spâmăm log-ul).
 MAX_BACKOFF_S = 120.0
+# La 4xx (ex. token greșit) eroarea nu dispare singură: așteptăm mai mult între încercări.
+CLIENT_ERROR_WAIT_S = 120.0
 
 # Semnătura callback-ului de aplicare: (source, source_channel_key, now_iso) -> bool.
 # True = canal cunoscut și activ, s-a forțat reîmprospătarea; False = necunoscut / oprit.
@@ -70,6 +72,8 @@ class WantedPoller:
         self._thread_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._current_backoff_s = 0.0
+        # Ultimul cod 4xx deja raportat: aceeași eroare nu se mai loghează la fiecare rundă.
+        self._last_client_error: Optional[int] = None
         self._log_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
 
     # --------------------------------------------------------
@@ -127,31 +131,36 @@ class WantedPoller:
             data = self._fetch_wanted()
         except HTTPError as exc:
             if exc.status_code < 500:
-                # 4xx: eroare permanentă, nu mai backoff la infinit; log clar fără corp.
-                self._log_queue.put((
-                    "WARNING",
-                    f"Wanted: HTTP {exc.status_code} (cerinție respinsă de server). "
-                    f"Se va reîncerca la intervalul normal.",
-                ))
-                self._current_backoff_s = 0.0
+                # 4xx (ex. 401 token greșit): nu se repară singură. Se loghează o singură dată
+                # per cod de eroare, iar între încercări se așteaptă mai mult.
+                if self._last_client_error != exc.status_code:
+                    self._last_client_error = exc.status_code
+                    self._log_queue.put((
+                        "WARNING",
+                        f"Wanted: HTTP {exc.status_code} (cerere respinsă de server; verifică "
+                        f"tokenul/adresa). Reîncerc la {CLIENT_ERROR_WAIT_S:.0f}s, fără alte mesaje.",
+                    ))
+                self._current_backoff_s = CLIENT_ERROR_WAIT_S
                 return
-            # 5xx: backoff
+            # 5xx: backoff exponențial (valoarea se calculează O SINGURĂ dată).
+            previous = self._current_backoff_s
+            current = self._next_backoff()
             self._log_queue.put((
                 "WARNING",
-                f"Wanted: HTTP {exc.status_code}; backoff {self._current_backoff_s:.0f}s → "
-                f"{self._next_backoff()}.",
+                f"Wanted: HTTP {exc.status_code}; backoff {previous:.0f}s → {current:.0f}s.",
             ))
-            self._current_backoff_s = self._next_backoff()
             return
         except (TimeoutError, ConnectionError) as exc:
+            previous = self._current_backoff_s
+            current = self._next_backoff()
             self._log_queue.put((
                 "WARNING",
-                f"Wanted: {type(exc).__name__}; backoff {self._current_backoff_s:.0f}s → "
-                f"{self._next_backoff()}.",
+                f"Wanted: {type(exc).__name__}; backoff {previous:.0f}s → {current:.0f}s.",
             ))
-            self._current_backoff_s = self._next_backoff()
             return
 
+        # Răspuns valid: orice eroare anterioară s-a rezolvat.
+        self._last_client_error = None
         channels = data.get("channels") or []
         if not channels:
             self._current_backoff_s = 0.0
@@ -217,7 +226,10 @@ class WantedPoller:
             ) from e
 
     def _next_backoff(self) -> float:
-        """Crește backoff-ul exponențial, plafonat la MAX_BACKOFF_S."""
+        """Crește backoff-ul exponențial (plafonat la MAX_BACKOFF_S), îl reține și îl întoarce.
+
+        Se apelează O SINGURĂ dată per eroare: are efect secundar.
+        """
         self._current_backoff_s = min(
             MAX_BACKOFF_S,
             (self._current_backoff_s or 1.0) * 2.0,

@@ -164,7 +164,7 @@ class TestLiveHttp(TvTunDriverIntegrationTestCase):
 # ---------- Scenariul C: LIVE URL invalid ----------
 
 class TestLiveInvalidUrl(TvTunDriverIntegrationTestCase):
-    def test_invalid_url_not_published_and_not_synced(self):
+    def test_invalid_url_not_published_but_channel_stays_known(self):
         entry = self._entry("c", "https://tvtun.com/canal/?url=c", "C")
         self._finish("c", {
             "mode": MODE_LIVE,
@@ -174,17 +174,24 @@ class TestLiveInvalidUrl(TvTunDriverIntegrationTestCase):
 
         # URL-ul invalid rămâne în starea locală (nu se «curăță» pe ascuns).
         self.assertEqual(entry.live_url, "not-a-url")
-        # ...dar nu ajunge în payload-ul central, pentru că adapterul îl exclude.
-        self.assertEqual(self.payload_channels(), [],
+
+        # Canalul LIVE rămâne cunoscut catalogului (snapshot complet: dacă ar lipsi, ar fi
+        # marcat «missing» și nu ar mai putea fi cerut prin /api/scanner/wanted), dar
+        # URL-ul invalid NU se publică: canalul pleacă cu streams=[].
+        channels = self.payload_channels()
+        self.assertEqual([c["source_channel_key"] for c in channels], ["c"])
+        self.assertEqual(channels[0]["streams"], [],
                          "URL-ul invalid nu trebuie publicat în catalogul central")
-        # și nu declanșează sincronizarea.
-        self.app.central_sync.sync_source.assert_not_called()
+
+        # Starea canalului s-a schimbat => se declanșează o sincronizare (coalescing-ul și
+        # fereastra de 60 s din serviciu decid când pleacă efectiv).
+        self.app.central_sync.sync_source.assert_called_once_with("tvtun")
 
 
 # ---------- Scenariul D: VOD cu programe ----------
 
 class TestVodProgrammes(TvTunDriverIntegrationTestCase):
-    def test_vod_resolves_items_but_does_not_sync(self):
+    def test_vod_resolves_items_and_syncs(self):
         entry = self._entry("d", "https://tvtun.com/canal/?url=d", "D")
         self._finish("d", {
             "mode": MODE_VOD,
@@ -207,7 +214,8 @@ class TestVodProgrammes(TvTunDriverIntegrationTestCase):
         self.assertEqual(entry.status, ST_OK)
         # Se pornesc verificări HTTP doar pentru item-urile cu stream rezolvat.
         self.spawn_vod.assert_called_once()
-        self.app.central_sync.sync_source.assert_not_called()
+        # Orice schimbare de stare declanșează sync (un canal LIVE→VOD dispare din snapshot).
+        self.app.central_sync.sync_source.assert_called_once_with("tvtun")
 
 
 # ---------- Scenariul E: scanare eșuată (automată) ----------
@@ -231,8 +239,9 @@ class TestFailedScan(TvTunDriverIntegrationTestCase):
         self.assertEqual(entry.next_check, "")
         # Încercarea e păstrată (nu e o anulare).
         self.assertEqual(entry.attempts, 1)
-        # Un canal LIVE eșuat nu declanșează sincronizare.
-        self.app.central_sync.sync_source.assert_not_called()
+        # Eșecul schimbă starea canalului (ST_DEAD): catalogul trebuie să afle, ca să nu mai
+        # servească un stream mort. Coalescing-ul și fereastra de 60 s din serviciu decid când pleacă.
+        self.app.central_sync.sync_source.assert_called_once_with("tvtun")
 
 
 # ---------- Scenariul F: Future anulat ----------
