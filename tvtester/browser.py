@@ -12,6 +12,7 @@ from __future__ import annotations
 import queue
 
 from .engine import AntiDevtoolsMixin, BrowserCore, PlayerMixin, SnifferMixin
+from .engine.fallback import FallbackMixin
 from .models import Event
 from .sources import CanaleTvMixin, TvTunMixin
 
@@ -21,6 +22,7 @@ SOURCE_MIXINS = (CanaleTvMixin, TvTunMixin)
 class BrowserEngine(
     CanaleTvMixin,
     TvTunMixin,
+    FallbackMixin,
     PlayerMixin,
     AntiDevtoolsMixin,
     SnifferMixin,

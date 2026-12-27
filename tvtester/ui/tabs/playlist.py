@@ -33,6 +33,7 @@ from ...util import humanize_age, is_http_url
 from ..epg_picker import EpgPicker
 from ..monitor_driver import CaptureSlot, MonitorDriver
 from ..theme import bs, style_menu, ttk
+from ..fallback_dialog import FallbackDialog
 from .base import BaseTab
 
 STATUS_LABELS = {
@@ -92,6 +93,7 @@ COLUMNS = (
 
 class PlaylistTab(BaseTab):
     title = "Playlist"
+    fallback_dialog: FallbackDialog | None = None
     padding = 8
 
     def __init__(self, app) -> None:
@@ -699,77 +701,28 @@ class PlaylistTab(BaseTab):
     # --------------------------------------------------------
 
     def add_fallback(self) -> None:
-        """Adaugă un URL fallback la canalul selectat."""
-        entries = self._selected_entries()
-        if not entries:
-            messagebox.showinfo("Fallback", "Selectează un canal.")
-            return
-        entry = entries[0]
-        record = self.app.streams.get(entry.key)
-        if record is None:
-            messagebox.showinfo("Fallback", f"Canalul '{entry.display_name}' nu are stream principal.")
-            return
-
-        url = simpledialog.askstring(
-            "Sursă fallback",
-            f"URL fallback pentru '{entry.display_name}':\n"
-            f"(streamul principal: {record.url[:80]}{'...' if len(record.url) > 80 else ''})",
-            parent=self.app.root,
-        )
-        if not url or not url.strip():
-            return
-        url = url.strip()
-        if not is_http_url(url):
-            messagebox.showerror("Fallback", "URL-ul trebuie să înceapă cu http:// sau https://")
-            return
-        if url == record.url or url in record.fallback_urls:
-            messagebox.showinfo("Fallback", "Acest URL e deja adăugat.")
-            return
-
-        record.fallback_urls.append(url)
-        self.app.save_streams()
-        self._update_row(entry.key)
-        self.app.log_line(
-            Kind.INFO,
-            f"Fallback adăugat pentru {entry.display_name}: "
-            f"{len(record.fallback_urls)} surse fallback."
-        )
+        """Deschide fereastra surselor și cere direct o pagină web nouă."""
+        dialog = self._open_fallbacks()
+        if dialog is not None:
+            dialog.add()
 
     def edit_fallbacks(self) -> None:
-        """Arată și permite ștergerea surselor fallback ale canalului selectat."""
+        """Toate sursele fallback ale canalului: editare, ordine, ștergere, testare."""
+        self._open_fallbacks()
+
+    def _open_fallbacks(self) -> FallbackDialog | None:
         entries = self._selected_entries()
         if not entries:
             messagebox.showinfo("Fallback", "Selectează un canal.")
-            return
+            return None
         entry = entries[0]
-        record = self.app.streams.get(entry.key)
-        if record is None or not record.fallback_urls:
-            messagebox.showinfo("Fallback", f"Canalul '{entry.display_name}' nu are surse fallback.")
-            return
-
-        # Construim lista pentru dialog
-        items = [f"{i+1}. {url}" for i, url in enumerate(record.fallback_urls)]
-        choice = simpledialog.askinteger(
-            "Surse fallback",
-            f"Canal: {entry.display_name}\n\n"
-            f"Surse fallback existente:\n" + "\n".join(items) + "\n\n"
-            "Introdu numărul sursei de șters (0 = anulează):",
-            initialvalue=0,
-            minvalue=0,
-            maxvalue=len(record.fallback_urls),
-            parent=self.app.root,
-        )
-        if choice is None or choice == 0:
-            return
-
-        idx = choice - 1
-        removed = record.fallback_urls.pop(idx)
-        self.app.save_streams()
-        self._update_row(entry.key)
-        self.app.log_line(
-            Kind.INFO,
-            f"Fallback șters pentru {entry.display_name}: {removed[:60]}"
-        )
+        if self.app.streams.get(entry.key) is None:
+            messagebox.showinfo("Fallback", f"Canalul '{entry.display_name}' nu are stream principal.")
+            return None
+        if self.fallback_dialog is not None:
+            self.fallback_dialog.close()  # oprește și un test în curs
+        self.fallback_dialog = FallbackDialog(self, entry.key, entry.display_name)
+        return self.fallback_dialog
 
     # --------------------------------------------------------
     # EPG
@@ -874,6 +827,10 @@ class PlaylistTab(BaseTab):
         self.app.log_line(Kind.INFO, f"Verific {len(items)} streamuri (HTTP, fără Chrome)...")
 
     def handle_event(self, event: Event) -> bool:
+        if event.kind == Kind.FALLBACK:
+            if self.fallback_dialog is not None:
+                self.fallback_dialog.on_event(event.data)
+            return False  # rămâne și în log
         if event.kind == Kind.RECHECK_PROGRESS:
             key, result, done, total = event.data
             self._on_check_result(key, result, done, total)

@@ -10,7 +10,7 @@ from pathlib import Path
 from ..catalog.entries import ST_DECOY, ST_OK, CatalogEntry
 from ..catalog.epg import EpgGuide
 from ..catalog.store import StreamStore
-from ..config import MAIN_URL, TVTUN_BASE_URL
+from ..config import MAIN_URL, TVTUN_BASE_URL, MANIFEST_RE, SEGMENT_RE
 from ..util import age_hours, is_http_url
 
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -138,7 +138,9 @@ def build_live_playlist(
         lines.append(item.url.strip())
         # Scrie și sursele fallback ca rânduri M3U separate (aceeași etichetă, alt URL)
         for fallback_url in getattr(item, "fallback_urls", []):
-            if fallback_url.strip():
+            # Paginile web fallback nu sunt streamuri: în playlist intră doar adresele media.
+            path = fallback_url.strip().split("?", 1)[0]
+            if MANIFEST_RE.search(path) or SEGMENT_RE.search(path):
                 lines.append(f"#EXTINF:-1{attrs}, {label} (fallback)")
                 lines.append(f"#EXTVLCOPT:http-referrer={clean_text(item.referer) or MAIN_URL}")
                 lines.append(fallback_url.strip())
