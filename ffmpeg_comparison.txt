@@ -1,0 +1,514 @@
+FFMPEG COMPARISON TEST
+Date: 2026-12-27 21:40:52
+Referer: https://tvtun.com/
+
+==================================================
+A - STRICT 5s
+Duration: 5s
+xerror: True
+abort_on: True
+EXIT CODE: -22
+---------------- OUTPUT ----------------
+[tcp @ 00000250524d2040] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000250524d2040] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002505256d0c0] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000002505256d0c0] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCOx1aPl5GJF1aaRsN.htm?token=<REDACTED> for reading
+[tcp @ 00000250524d24c0] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000250524d24c0] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002505256d0c0] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000002505256d0c0] Skip ('#EXT-X-VERSION:3')
+[in#0 @ 000002505256d0c0] Skip ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:39:46.035Z')
+[in#0 @ 000002505256d0c0] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGekcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000002505256d0c0] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGekcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 00000250524d2580] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000250524d2580] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002505256d0c0] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000002505256d0c0] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 00000250524d1dc0] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000250524d1dc0] Successfully connected to 104.21.52.56 port 443
+[h264 @ 0000025054509500] Reinit context to 1280x720, pix_fmt: yuv420p
+Input #0, hls, from '<URL_REDACTED>':
+  Duration: N/A, start: 49857.341289, bitrate: N/A
+  Program 0 
+    Metadata:
+      variant_bitrate : 2930000
+  Stream #0:0[0x0]: Video: h264 (Main), 1 reference frame ([27][0][0][0] / 0x001B), yuv420p(left), 1280x720 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 49857.341289
+    Metadata:
+      variant_bitrate : 2930000
+  Stream #0:1[0x0]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, start 49857.341289
+    Metadata:
+      variant_bitrate : 2930000
+[out#0/null @ 00000250545fc900] Adding streams from explicit maps...
+[vost#0:0/wrapped_avframe @ 000002505443ed80] Created video stream from input stream 0:0
+[aost#0:1/pcm_s16le @ 000002505456c9c0] Created audio stream from input stream 0:1
+Stream mapping:
+  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))
+  Stream #0:1 -> #0:1 (aac (native) -> pcm_s16le (native))
+[vost#0:0/wrapped_avframe @ 000002505443ed80] Starting thread...
+[aost#0:1/pcm_s16le @ 000002505456c9c0] Starting thread...
+[vf#0:0 @ 0000025054832c40] Starting thread...
+[af#0:1 @ 000002505456ba80] Starting thread...
+[vist#0:0/h264 @ 0000025054766c80] [dec:h264 @ 0000025052584d80] Starting thread...
+[aist#0:1/aac @ 0000025054767000] [dec:aac @ 000002505441c440] Starting thread...
+[in#0/hls @ 00000250524ca4c0] Starting thread...
+[h264 @ 000002505504d700] Reinit context to 1280x720, pix_fmt: yuv420p
+[graph_-1_in_0:1 @ 0000025053e99c80] tb:1/48000 samplefmt:fltp samplerate:48000 chlayout:stereo
+[format_out_#0:1 @ 0000025055197f80] auto-inserting filter 'auto_aresample_0' between the filter 'Parsed_anull_0' and the filter 'format_out_#0:1'
+[auto_aresample_0 @ 0000025055198180] ch:2 chl:stereo fmt:fltp r:48000Hz -> ch:2 chl:stereo fmt:s16 r:48000Hz
+[aost#0:1/pcm_s16le @ 000002505456c9c0] [enc:pcm_s16le @ 0000025054569980] Encoder returned EOF, finishing
+[aost#0:1/pcm_s16le @ 000002505456c9c0] Terminating thread with success
+[af#0:1 @ 000002505456ba80] All consumers returned EOF
+[af#0:1 @ 000002505456ba80] Terminating thread with success
+[aist#0:1/aac @ 0000025054767000] [dec:aac @ 000002505441c440] Decoder returned EOF, finishing
+[aist#0:1/aac @ 0000025054767000] [dec:aac @ 000002505441c440] Terminating thread with success
+[aist#0:1/aac @ 0000025054767000] All consumers of this stream are done
+[graph -1 input from stream 0:0 @ 0000025055198d80] w:1280 h:720 pixfmt:yuv420p tb:1/90000 fr:25/1 sar:1/1 csp:unknown range:unknown alpha:unspecified
+[graph -1 input from stream 0:0 @ 0000025055198d80] video frame properties congruent with link at pts_time: 6
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.6.100
+  Stream #0:0: Video: wrapped_avframe, 1 reference frame, yuv420p(progressive, left), 1280x720 [SAR 1:1 DAR 16:9], q=2-31, 200 kb/s, 25 fps, 25 tbn
+    Metadata:
+      encoder         : Lavc63.12.100 wrapped_avframe
+      variant_bitrate : 2930000
+  Stream #0:1: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+    Metadata:
+      encoder         : Lavc63.12.100 pcm_s16le
+      variant_bitrate : 2930000
+[out#0/null @ 00000250545fc900] Starting thread...
+[vost#0:0/wrapped_avframe @ 000002505443ed80] [enc:wrapped_avframe @ 00000250524d3980] Encoder returned EOF, finishing
+[vost#0:0/wrapped_avframe @ 000002505443ed80] Terminating thread with success
+[out#0/null @ 00000250545fc900] All streams finished
+[out#0/null @ 00000250545fc900] Terminating thread with success
+[in#0/hls @ 00000250524ca4c0] Terminating thread with success
+[vf#0:0 @ 0000025054832c40] All consumers returned EOF
+[vf#0:0 @ 0000025054832c40] Terminating thread with success
+[vist#0:0/h264 @ 0000025054766c80] [dec:h264 @ 0000025052584d80] Decoder returned EOF, finishing
+[vist#0:0/h264 @ 0000025054766c80] [dec:h264 @ 0000025052584d80] Terminating thread with success
+[out#0/null @ 00000250545fc900] Output file #0 (pipe:):
+[out#0/null @ 00000250545fc900]   Output stream #0:0 (video): 0 frames encoded; 0 packets muxed (0 bytes); 
+[out#0/null @ 00000250545fc900]   Output stream #0:1 (audio): 0 frames encoded (0 samples); 0 packets muxed (0 bytes); 
+[out#0/null @ 00000250545fc900]   Total: 0 packets (0 bytes) muxed
+[out#0/null @ 00000250545fc900] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+[vost#0:0/wrapped_avframe @ 000002505443ed80] Empty output stream
+[aost#0:1/pcm_s16le @ 000002505456c9c0] Empty output stream
+[out#0/null @ 00000250545fc900] Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)
+frame=    0 fps=0.0 q=0.0 Lsize=N/A time=N/A bitrate=N/A speed=N/A elapsed=0:00:00.03    
+[in#0/hls @ 00000250524ca4c0] Input file #0 (<URL_REDACTED>):
+[in#0/hls @ 00000250524ca4c0]   Input stream #0:0 (video): 12 packets read (149303 bytes); 6 frames decoded; 0 decode errors; 
+[in#0/hls @ 00000250524ca4c0]   Input stream #0:1 (audio): 17 packets read (4349 bytes); 8 frames decoded; 0 decode errors (8192 samples); 
+[in#0/hls @ 00000250524ca4c0]   Total: 29 packets (153652 bytes) demuxed
+[AVIOContext @ 0000025054428680] Statistics: 266905 bytes read, 0 seeks
+[AVIOContext @ 0000025054425bc0] Statistics: 0 bytes read, 0 seeks
+[AVIOContext @ 0000025054322440] Statistics: 1135 bytes read, 0 seeks
+[AVIOContext @ 0000025052570480] Statistics: 395 bytes read, 0 seeks
+Conversion failed!
+
+Exiting with exit code -22
+
+==================================================
+B - XERROR 5s
+Duration: 5s
+xerror: True
+abort_on: False
+EXIT CODE: 0
+---------------- OUTPUT ----------------
+[tcp @ 00000138e7cd44c0] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000138e7cd44c0] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 00000138e7cceb40] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 00000138e7cceb40] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCOx1aPl5GJF1aaRsN.htm?token=<REDACTED> for reading
+[tcp @ 00000138e7cd4300] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000138e7cd4300] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 00000138e7cceb40] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 00000138e7cceb40] Skip ('#EXT-X-VERSION:3')
+[in#0 @ 00000138e7cceb40] Skip ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:39:52.035Z')
+[in#0 @ 00000138e7cceb40] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 00000138e7cceb40] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 00000138e7cd4400] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000138e7cd4400] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 00000138e7cceb40] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 00000138e7cceb40] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 00000138e7cd4840] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 00000138e7cd4840] Successfully connected to 104.21.52.56 port 443
+[h264 @ 00000138e9ebc100] Reinit context to 1280x720, pix_fmt: yuv420p
+Input #0, hls, from '<URL_REDACTED>':
+  Duration: N/A, start: 49863.341289, bitrate: N/A
+  Program 0 
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:0[0x0]: Video: h264 (Main), 1 reference frame ([27][0][0][0] / 0x001B), yuv420p(left), 1280x720 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:1[0x0]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+[out#0/null @ 00000138e9ebda80] Adding streams from explicit maps...
+[vost#0:0/wrapped_avframe @ 00000138e9d44ac0] Created video stream from input stream 0:0
+[aost#0:1/pcm_s16le @ 00000138ea6d3540] Created audio stream from input stream 0:1
+Stream mapping:
+  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))
+  Stream #0:1 -> #0:1 (aac (native) -> pcm_s16le (native))
+[vost#0:0/wrapped_avframe @ 00000138e9d44ac0] Starting thread...
+[aost#0:1/pcm_s16le @ 00000138ea6d3540] Starting thread...
+[vf#0:0 @ 00000138ea972040] Starting thread...
+[af#0:1 @ 00000138ea975400] Starting thread...
+[vist#0:0/h264 @ 00000138e9d307c0] [dec:h264 @ 00000138e9720940] Starting thread...
+[aist#0:1/aac @ 00000138e9d35580] [dec:aac @ 00000138ea975900] Starting thread...
+[in#0/hls @ 00000138e7ccf140] Starting thread...
+[h264 @ 00000138e7d96280] Reinit context to 1280x720, pix_fmt: yuv420p
+[graph_-1_in_0:1 @ 00000138e7ce3900] tb:1/48000 samplefmt:fltp samplerate:48000 chlayout:stereo
+[format_out_#0:1 @ 00000138e7ce3000] auto-inserting filter 'auto_aresample_0' between the filter 'Parsed_anull_0' and the filter 'format_out_#0:1'
+[auto_aresample_0 @ 00000138e7ce4000] ch:2 chl:stereo fmt:fltp r:48000Hz -> ch:2 chl:stereo fmt:s16 r:48000Hz
+[aost#0:1/pcm_s16le @ 00000138ea6d3540] [enc:pcm_s16le @ 00000138e7d85240] Encoder returned EOF, finishing
+[aost#0:1/pcm_s16le @ 00000138ea6d3540] Terminating thread with success
+[af#0:1 @ 00000138ea975400] All consumers returned EOF
+[af#0:1 @ 00000138ea975400] Terminating thread with success
+[aist#0:1/aac @ 00000138e9d35580] [dec:aac @ 00000138ea975900] Decoder returned EOF, finishing
+[aist#0:1/aac @ 00000138e9d35580] [dec:aac @ 00000138ea975900] Terminating thread with success
+[aist#0:1/aac @ 00000138e9d35580] All consumers of this stream are done
+[graph -1 input from stream 0:0 @ 00000138e7ce4100] w:1280 h:720 pixfmt:yuv420p tb:1/90000 fr:25/1 sar:1/1 csp:unknown range:unknown alpha:unspecified
+[graph -1 input from stream 0:0 @ 00000138e7ce4100] video frame properties congruent with link at pts_time: 6
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.6.100
+  Stream #0:0: Video: wrapped_avframe, 1 reference frame, yuv420p(progressive, left), 1280x720 [SAR 1:1 DAR 16:9], q=2-31, 200 kb/s, 25 fps, 25 tbn
+    Metadata:
+      encoder         : Lavc63.12.100 wrapped_avframe
+      variant_bitrate : 3470000
+  Stream #0:1: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+    Metadata:
+      encoder         : Lavc63.12.100 pcm_s16le
+      variant_bitrate : 3470000
+[out#0/null @ 00000138e9ebda80] Starting thread...
+[vost#0:0/wrapped_avframe @ 00000138e9d44ac0] [enc:wrapped_avframe @ 00000138e7d85140] Encoder returned EOF, finishing
+[vost#0:0/wrapped_avframe @ 00000138e9d44ac0] Terminating thread with success
+[out#0/null @ 00000138e9ebda80] All streams finished
+[out#0/null @ 00000138e9ebda80] Terminating thread with success
+[in#0/hls @ 00000138e7ccf140] Terminating thread with success
+[vf#0:0 @ 00000138ea972040] All consumers returned EOF
+[vf#0:0 @ 00000138ea972040] Terminating thread with success
+[vist#0:0/h264 @ 00000138e9d307c0] [dec:h264 @ 00000138e9720940] Decoder returned EOF, finishing
+[vist#0:0/h264 @ 00000138e9d307c0] [dec:h264 @ 00000138e9720940] Terminating thread with success
+[out#0/null @ 00000138e9ebda80] Output file #0 (pipe:):
+[out#0/null @ 00000138e9ebda80]   Output stream #0:0 (video): 0 frames encoded; 0 packets muxed (0 bytes); 
+[out#0/null @ 00000138e9ebda80]   Output stream #0:1 (audio): 0 frames encoded (0 samples); 0 packets muxed (0 bytes); 
+[out#0/null @ 00000138e9ebda80]   Total: 0 packets (0 bytes) muxed
+[out#0/null @ 00000138e9ebda80] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+[out#0/null @ 00000138e9ebda80] Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)
+frame=    0 fps=0.0 q=0.0 Lsize=N/A time=N/A bitrate=N/A speed=N/A elapsed=0:00:00.03    
+[in#0/hls @ 00000138e7ccf140] Input file #0 (<URL_REDACTED>):
+[in#0/hls @ 00000138e7ccf140]   Input stream #0:0 (video): 14 packets read (169843 bytes); 6 frames decoded; 0 decode errors; 
+[in#0/hls @ 00000138e7ccf140]   Input stream #0:1 (audio): 17 packets read (4372 bytes); 8 frames decoded; 0 decode errors (8192 samples); 
+[in#0/hls @ 00000138e7ccf140]   Total: 31 packets (174215 bytes) demuxed
+[AVIOContext @ 00000138e9764dc0] Statistics: 303104 bytes read, 0 seeks
+[AVIOContext @ 00000138e9d34880] Statistics: 0 bytes read, 0 seeks
+[AVIOContext @ 00000138e9761d80] Statistics: 1135 bytes read, 0 seeks
+[AVIOContext @ 00000138e7d6a040] Statistics: 395 bytes read, 0 seeks
+
+Exiting with exit code 0
+
+==================================================
+C - ABORT 5s
+Duration: 5s
+xerror: False
+abort_on: True
+EXIT CODE: -22
+---------------- OUTPUT ----------------
+[tcp @ 000002f5fbecefc0] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000002f5fbecefc0] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002f5fbf5c380] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000002f5fbf5c380] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCOx1aPl5GJF1aaRsN.htm?token=<REDACTED> for reading
+[tcp @ 000002f5fbeced00] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000002f5fbeced00] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002f5fbf5c380] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000002f5fbf5c380] Skip ('#EXT-X-VERSION:3')
+[in#0 @ 000002f5fbf5c380] Skip ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:39:52.035Z')
+[in#0 @ 000002f5fbf5c380] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000002f5fbf5c380] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 000002f5fbecf080] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000002f5fbecf080] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002f5fbf5c380] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000002f5fbf5c380] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 000002f5fbecee00] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000002f5fbecee00] Successfully connected to 104.21.52.56 port 443
+[h264 @ 000002f5fe0f7640] Reinit context to 1280x720, pix_fmt: yuv420p
+Input #0, hls, from '<URL_REDACTED>':
+  Duration: N/A, start: 49863.341289, bitrate: N/A
+  Program 0 
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:0[0x0]: Video: h264 (Main), 1 reference frame ([27][0][0][0] / 0x001B), yuv420p(left), 1280x720 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:1[0x0]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+[out#0/null @ 000002f5fe18ec80] Adding streams from explicit maps...
+[vost#0:0/wrapped_avframe @ 000002f5fdf98180] Created video stream from input stream 0:0
+[aost#0:1/pcm_s16le @ 000002f5fe0f09c0] Created audio stream from input stream 0:1
+Stream mapping:
+  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))
+  Stream #0:1 -> #0:1 (aac (native) -> pcm_s16le (native))
+[vost#0:0/wrapped_avframe @ 000002f5fdf98180] Starting thread...
+[aost#0:1/pcm_s16le @ 000002f5fe0f09c0] Starting thread...
+[vf#0:0 @ 000002f5fe318f40] Starting thread...
+[af#0:1 @ 000002f5fdf82d80] Starting thread...
+[vist#0:0/h264 @ 000002f5fe2237c0] [dec:h264 @ 000002f5fe143040] Starting thread...
+[aist#0:1/aac @ 000002f5fdfa2c80] [dec:aac @ 000002f5fe344c00] Starting thread...
+[in#0/hls @ 000002f5fbecbf80] Starting thread...
+[h264 @ 000002f5fdf29b00] Reinit context to 1280x720, pix_fmt: yuv420p
+[graph_-1_in_0:1 @ 000002f5fddbeec0] tb:1/48000 samplefmt:fltp samplerate:48000 chlayout:stereo
+[format_out_#0:1 @ 000002f5fed28000] auto-inserting filter 'auto_aresample_0' between the filter 'Parsed_anull_0' and the filter 'format_out_#0:1'
+[auto_aresample_0 @ 000002f5fed27500] ch:2 chl:stereo fmt:fltp r:48000Hz -> ch:2 chl:stereo fmt:s16 r:48000Hz
+[aost#0:1/pcm_s16le @ 000002f5fe0f09c0] [enc:pcm_s16le @ 000002f5fdfa3480] Encoder returned EOF, finishing
+[aost#0:1/pcm_s16le @ 000002f5fe0f09c0] Terminating thread with success
+[af#0:1 @ 000002f5fdf82d80] All consumers returned EOF
+[af#0:1 @ 000002f5fdf82d80] Terminating thread with success
+[aist#0:1/aac @ 000002f5fdfa2c80] [dec:aac @ 000002f5fe344c00] Decoder returned EOF, finishing
+[aist#0:1/aac @ 000002f5fdfa2c80] [dec:aac @ 000002f5fe344c00] Terminating thread with success
+[aist#0:1/aac @ 000002f5fdfa2c80] All consumers of this stream are done
+[graph -1 input from stream 0:0 @ 000002f5fed28b00] w:1280 h:720 pixfmt:yuv420p tb:1/90000 fr:25/1 sar:1/1 csp:unknown range:unknown alpha:unspecified
+[graph -1 input from stream 0:0 @ 000002f5fed28b00] video frame properties congruent with link at pts_time: 6
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.6.100
+  Stream #0:0: Video: wrapped_avframe, 1 reference frame, yuv420p(progressive, left), 1280x720 [SAR 1:1 DAR 16:9], q=2-31, 200 kb/s, 25 fps, 25 tbn
+    Metadata:
+      encoder         : Lavc63.12.100 wrapped_avframe
+      variant_bitrate : 3470000
+  Stream #0:1: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+    Metadata:
+      encoder         : Lavc63.12.100 pcm_s16le
+      variant_bitrate : 3470000
+[out#0/null @ 000002f5fe18ec80] Starting thread...
+[vost#0:0/wrapped_avframe @ 000002f5fdf98180] [enc:wrapped_avframe @ 000002f5fdfa3840] Encoder returned EOF, finishing
+[vost#0:0/wrapped_avframe @ 000002f5fdf98180] Terminating thread with success
+[out#0/null @ 000002f5fe18ec80] All streams finished
+[out#0/null @ 000002f5fe18ec80] Terminating thread with success
+[in#0/hls @ 000002f5fbecbf80] Terminating thread with success
+[vf#0:0 @ 000002f5fe318f40] All consumers returned EOF
+[vf#0:0 @ 000002f5fe318f40] Terminating thread with success
+[vist#0:0/h264 @ 000002f5fe2237c0] [dec:h264 @ 000002f5fe143040] Decoder returned EOF, finishing
+[vist#0:0/h264 @ 000002f5fe2237c0] [dec:h264 @ 000002f5fe143040] Terminating thread with success
+[out#0/null @ 000002f5fe18ec80] Output file #0 (pipe:):
+[out#0/null @ 000002f5fe18ec80]   Output stream #0:0 (video): 0 frames encoded; 0 packets muxed (0 bytes); 
+[out#0/null @ 000002f5fe18ec80]   Output stream #0:1 (audio): 0 frames encoded (0 samples); 0 packets muxed (0 bytes); 
+[out#0/null @ 000002f5fe18ec80]   Total: 0 packets (0 bytes) muxed
+[out#0/null @ 000002f5fe18ec80] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+[vost#0:0/wrapped_avframe @ 000002f5fdf98180] Empty output stream
+[aost#0:1/pcm_s16le @ 000002f5fe0f09c0] Empty output stream
+[out#0/null @ 000002f5fe18ec80] Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)
+frame=    0 fps=0.0 q=0.0 Lsize=N/A time=N/A bitrate=N/A speed=N/A elapsed=0:00:00.03    
+[in#0/hls @ 000002f5fbecbf80] Input file #0 (<URL_REDACTED>):
+[in#0/hls @ 000002f5fbecbf80]   Input stream #0:0 (video): 12 packets read (153941 bytes); 6 frames decoded; 0 decode errors; 
+[in#0/hls @ 000002f5fbecbf80]   Input stream #0:1 (audio): 17 packets read (4372 bytes); 8 frames decoded; 0 decode errors (8192 samples); 
+[in#0/hls @ 000002f5fbecbf80]   Total: 29 packets (158313 bytes) demuxed
+[AVIOContext @ 000002f5fdf98700] Statistics: 294912 bytes read, 0 seeks
+[AVIOContext @ 000002f5fe146980] Statistics: 0 bytes read, 0 seeks
+[AVIOContext @ 000002f5fdda0c80] Statistics: 1135 bytes read, 0 seeks
+[AVIOContext @ 000002f5fbf64ec0] Statistics: 395 bytes read, 0 seeks
+Conversion failed!
+
+Exiting with exit code -22
+
+==================================================
+D - RELAXED 5s
+Duration: 5s
+xerror: False
+abort_on: False
+EXIT CODE: 0
+---------------- OUTPUT ----------------
+[tcp @ 0000029377121300] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 0000029377121300] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002937711ae00] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000002937711ae00] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCOx1aPl5GJF1aaRsN.htm?token=<REDACTED> for reading
+[tcp @ 0000029377121140] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 0000029377121140] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002937711ae00] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000002937711ae00] Skip ('#EXT-X-VERSION:3')
+[in#0 @ 000002937711ae00] Skip ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:39:52.035Z')
+[in#0 @ 000002937711ae00] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000002937711ae00] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 0000029377121940] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 0000029377121940] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000002937711ae00] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000002937711ae00] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 0000029377121d80] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 0000029377121d80] Successfully connected to 104.21.52.56 port 443
+[h264 @ 0000029379182e00] Reinit context to 1280x720, pix_fmt: yuv420p
+Input #0, hls, from '<URL_REDACTED>':
+  Duration: N/A, start: 49863.341289, bitrate: N/A
+  Program 0 
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:0[0x0]: Video: h264 (Main), 1 reference frame ([27][0][0][0] / 0x001B), yuv420p(left), 1280x720 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:1[0x0]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+[out#0/null @ 000002937936d500] Adding streams from explicit maps...
+[vost#0:0/wrapped_avframe @ 0000029378fd2700] Created video stream from input stream 0:0
+[aost#0:1/pcm_s16le @ 000002937929bd40] Created audio stream from input stream 0:1
+Stream mapping:
+  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))
+  Stream #0:1 -> #0:1 (aac (native) -> pcm_s16le (native))
+[vost#0:0/wrapped_avframe @ 0000029378fd2700] Starting thread...
+[aost#0:1/pcm_s16le @ 000002937929bd40] Starting thread...
+[vf#0:0 @ 000002937957e940] Starting thread...
+[af#0:1 @ 0000029379b6b4c0] Starting thread...
+[vist#0:0/h264 @ 0000029378b5acc0] [dec:h264 @ 00000293791683c0] Starting thread...
+[aist#0:1/aac @ 000002937916df00] [dec:aac @ 0000029379365fc0] Starting thread...
+[in#0/hls @ 000002937711b3c0] Starting thread...
+[h264 @ 0000029379183100] Reinit context to 1280x720, pix_fmt: yuv420p
+[graph_-1_in_0:1 @ 0000029379eecd40] tb:1/48000 samplefmt:fltp samplerate:48000 chlayout:stereo
+[format_out_#0:1 @ 0000029379eedc40] auto-inserting filter 'auto_aresample_0' between the filter 'Parsed_anull_0' and the filter 'format_out_#0:1'
+[auto_aresample_0 @ 0000029379eee340] ch:2 chl:stereo fmt:fltp r:48000Hz -> ch:2 chl:stereo fmt:s16 r:48000Hz
+[aost#0:1/pcm_s16le @ 000002937929bd40] [enc:pcm_s16le @ 00000293771e7400] Encoder returned EOF, finishing
+[aost#0:1/pcm_s16le @ 000002937929bd40] Terminating thread with success
+[af#0:1 @ 0000029379b6b4c0] All consumers returned EOF
+[af#0:1 @ 0000029379b6b4c0] Terminating thread with success
+[aist#0:1/aac @ 000002937916df00] [dec:aac @ 0000029379365fc0] Decoder returned EOF, finishing
+[aist#0:1/aac @ 000002937916df00] [dec:aac @ 0000029379365fc0] Terminating thread with success
+[aist#0:1/aac @ 000002937916df00] All consumers of this stream are done
+[graph -1 input from stream 0:0 @ 0000029379eed840] w:1280 h:720 pixfmt:yuv420p tb:1/90000 fr:25/1 sar:1/1 csp:unknown range:unknown alpha:unspecified
+[graph -1 input from stream 0:0 @ 0000029379eed840] video frame properties congruent with link at pts_time: 6
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.6.100
+  Stream #0:0: Video: wrapped_avframe, 1 reference frame, yuv420p(progressive, left), 1280x720 [SAR 1:1 DAR 16:9], q=2-31, 200 kb/s, 25 fps, 25 tbn
+    Metadata:
+      encoder         : Lavc63.12.100 wrapped_avframe
+      variant_bitrate : 3470000
+  Stream #0:1: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+    Metadata:
+      encoder         : Lavc63.12.100 pcm_s16le
+      variant_bitrate : 3470000
+[out#0/null @ 000002937936d500] Starting thread...
+[vost#0:0/wrapped_avframe @ 0000029378fd2700] [enc:wrapped_avframe @ 00000293771e7040] Encoder returned EOF, finishing
+[vost#0:0/wrapped_avframe @ 0000029378fd2700] Terminating thread with success
+[out#0/null @ 000002937936d500] All streams finished
+[out#0/null @ 000002937936d500] Terminating thread with success
+[in#0/hls @ 000002937711b3c0] Terminating thread with success
+[vf#0:0 @ 000002937957e940] All consumers returned EOF
+[vf#0:0 @ 000002937957e940] Terminating thread with success
+[vist#0:0/h264 @ 0000029378b5acc0] [dec:h264 @ 00000293791683c0] Decoder returned EOF, finishing
+[vist#0:0/h264 @ 0000029378b5acc0] [dec:h264 @ 00000293791683c0] Terminating thread with success
+[out#0/null @ 000002937936d500] Output file #0 (pipe:):
+[out#0/null @ 000002937936d500]   Output stream #0:0 (video): 0 frames encoded; 0 packets muxed (0 bytes); 
+[out#0/null @ 000002937936d500]   Output stream #0:1 (audio): 0 frames encoded (0 samples); 0 packets muxed (0 bytes); 
+[out#0/null @ 000002937936d500]   Total: 0 packets (0 bytes) muxed
+[out#0/null @ 000002937936d500] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+[out#0/null @ 000002937936d500] Output file is empty, nothing was encoded(check -ss / -t / -frames parameters if used)
+frame=    0 fps=0.0 q=0.0 Lsize=N/A time=N/A bitrate=N/A speed=N/A elapsed=0:00:00.04    
+[in#0/hls @ 000002937711b3c0] Input file #0 (<URL_REDACTED>):
+[in#0/hls @ 000002937711b3c0]   Input stream #0:0 (video): 12 packets read (153941 bytes); 6 frames decoded; 0 decode errors; 
+[in#0/hls @ 000002937711b3c0]   Input stream #0:1 (audio): 17 packets read (4372 bytes); 8 frames decoded; 0 decode errors (8192 samples); 
+[in#0/hls @ 000002937711b3c0]   Total: 29 packets (158313 bytes) demuxed
+[AVIOContext @ 0000029379170900] Statistics: 299673 bytes read, 0 seeks
+[AVIOContext @ 000002937936b900] Statistics: 0 bytes read, 0 seeks
+[AVIOContext @ 00000293790ad940] Statistics: 1135 bytes read, 0 seeks
+[AVIOContext @ 0000029378b42a00] Statistics: 395 bytes read, 0 seeks
+
+Exiting with exit code 0
+
+==================================================
+E - RELAXED 10s
+Duration: 10s
+xerror: False
+abort_on: False
+EXIT CODE: 0
+---------------- OUTPUT ----------------
+[tcp @ 000001f6176c0300] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000001f6176c0300] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000001f6176bb700] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000001f6176bb700] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCOx1aPl5GJF1aaRsN.htm?token=<REDACTED> for reading
+[tcp @ 000001f6176bfd00] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000001f6176bfd00] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000001f6176bb700] Skip ('#EXT-X-INDEPENDENT-SEGMENTS')
+[in#0 @ 000001f6176bb700] Skip ('#EXT-X-VERSION:3')
+[in#0 @ 000001f6176bb700] Skip ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:39:52.035Z')
+[in#0 @ 000001f6176bb700] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000001f6176bb700] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0LYEwGcEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 000001f6176c0680] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000001f6176c0680] Successfully connected to 104.21.52.56 port 443
+[in#0 @ 000001f6176bb700] HLS request for url 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> offset 0, playlist 0
+[in#0 @ 000001f6176bb700] Opening 'https://cdn.rifuse.shop/INR3coBFJY/ED9NHSVIG34ERCMGWXQPXjUPWTAZVixEWRYnUAMzXX0fIgE0HHUcJGx7Fko4AFg7R0BJKghCZEIGZ18DZVwFbUEEbU0MaUwDfEcGTnsJXXgGRw.html?token=<REDACTED> for reading
+[tcp @ 000001f6176c0140] Starting connection attempt to 104.21.52.56 port 443
+[tcp @ 000001f6176c0140] Successfully connected to 104.21.52.56 port 443
+[h264 @ 000001f617899880] Reinit context to 1280x720, pix_fmt: yuv420p
+Input #0, hls, from '<URL_REDACTED>':
+  Duration: N/A, start: 49863.341289, bitrate: N/A
+  Program 0 
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:0[0x0]: Video: h264 (Main), 1 reference frame ([27][0][0][0] / 0x001B), yuv420p(left), 1280x720 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+  Stream #0:1[0x0]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, start 49863.341289
+    Metadata:
+      variant_bitrate : 3470000
+[out#0/null @ 000001f6199bd400] Adding streams from explicit maps...
+[vost#0:0/wrapped_avframe @ 000001f619919080] Created video stream from input stream 0:0
+[aost#0:1/pcm_s16le @ 000001f61a0649c0] Created audio stream from input stream 0:1
+Stream mapping:
+  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))
+  Stream #0:1 -> #0:1 (aac (native) -> pcm_s16le (native))
+[vost#0:0/wrapped_avframe @ 000001f619919080] Starting thread...
+[aost#0:1/pcm_s16le @ 000001f61a0649c0] Starting thread...
+[vf#0:0 @ 000001f619918400] Starting thread...
+[af#0:1 @ 000001f61a2f5040] Starting thread...
+[vist#0:0/h264 @ 000001f6178aee00] [dec:h264 @ 000001f619aea740] Starting thread...
+[aist#0:1/aac @ 000001f61978a080] [dec:aac @ 000001f6178ad880] Starting thread...
+[in#0/hls @ 000001f6176bbcc0] Starting thread...
+[h264 @ 000001f619ae9b00] Reinit context to 1280x720, pix_fmt: yuv420p
+[graph_-1_in_0:1 @ 000001f6177ac180] tb:1/48000 samplefmt:fltp samplerate:48000 chlayout:stereo
+[format_out_#0:1 @ 000001f6178a9840] auto-inserting filter 'auto_aresample_0' between the filter 'Parsed_anull_0' and the filter 'format_out_#0:1'
+[auto_aresample_0 @ 000001f6198cc780] ch:2 chl:stereo fmt:fltp r:48000Hz -> ch:2 chl:stereo fmt:s16 r:48000Hz
+[graph -1 input from stream 0:0 @ 000001f619830280] w:1280 h:720 pixfmt:yuv420p tb:1/90000 fr:25/1 sar:1/1 csp:unknown range:unknown alpha:unspecified
+[graph -1 input from stream 0:0 @ 000001f619830280] video frame properties congruent with link at pts_time: 6
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.6.100
+  Stream #0:0: Video: wrapped_avframe, 1 reference frame, yuv420p(progressive, left), 1280x720 [SAR 1:1 DAR 16:9], q=2-31, 200 kb/s, 25 fps, 25 tbn
+    Metadata:
+      encoder         : Lavc63.12.100 wrapped_avframe
+      variant_bitrate : 3470000
+  Stream #0:1: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+    Metadata:
+      encoder         : Lavc63.12.100 pcm_s16le
+      variant_bitrate : 3470000
+[out#0/null @ 000001f6199bd400] Starting thread...
+[aost#0:1/pcm_s16le @ 000001f61a0649c0] [enc:pcm_s16le @ 000001f617883880] Encoder returned EOF, finishing
+[aost#0:1/pcm_s16le @ 000001f61a0649c0] Terminating thread with success
+[af#0:1 @ 000001f61a2f5040] All consumers returned EOF
+[af#0:1 @ 000001f61a2f5040] Terminating thread with success
+[aist#0:1/aac @ 000001f61978a080] [dec:aac @ 000001f6178ad880] Decoder returned EOF, finishing
+[aist#0:1/aac @ 000001f61978a080] [dec:aac @ 000001f6178ad880] Terminating thread with success
+[aist#0:1/aac @ 000001f61978a080] All consumers of this stream are done
+[vost#0:0/wrapped_avframe @ 000001f619919080] [enc:wrapped_avframe @ 000001f617883780] Encoder returned EOF, finishing
+[vost#0:0/wrapped_avframe @ 000001f619919080] Terminating thread with success
+[out#0/null @ 000001f6199bd400] All streams finished
+[out#0/null @ 000001f6199bd400] Terminating thread with success
+[vf#0:0 @ 000001f619918400] All consumers returned EOF
+[in#0/hls @ 000001f6176bbcc0] Terminating thread with success
+[vf#0:0 @ 000001f619918400] Terminating thread with success
+[vist#0:0/h264 @ 000001f6178aee00] [dec:h264 @ 000001f619aea740] Decoder returned EOF, finishing
+[vist#0:0/h264 @ 000001f6178aee00] [dec:h264 @ 000001f619aea740] Terminating thread with success
+[out#0/null @ 000001f6199bd400] Output file #0 (pipe:):
+[out#0/null @ 000001f6199bd400]   Output stream #0:0 (video): 100 frames encoded; 100 packets muxed (42400 bytes); 
+[out#0/null @ 000001f6199bd400]   Output stream #0:1 (audio): 188 frames encoded (192512 samples); 188 packets muxed (770048 bytes); 
+[out#0/null @ 000001f6199bd400]   Total: 288 packets (812448 bytes) muxed
+[out#0/null @ 000001f6199bd400] video:41KiB audio:752KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+frame=  100 fps=0.0 q=-0.0 Lsize=N/A time=00:00:10.01 bitrate=N/A speed=45.2x elapsed=0:00:00.22    
+[in#0/hls @ 000001f6176bbcc0] Input file #0 (<URL_REDACTED>):
+[in#0/hls @ 000001f6176bbcc0]   Input stream #0:0 (video): 117 packets read (1107676 bytes); 106 frames decoded; 0 decode errors; 
+[in#0/hls @ 000001f6176bbcc0]   Input stream #0:1 (audio): 202 packets read (51819 bytes); 195 frames decoded; 0 decode errors (199680 samples); 
+[in#0/hls @ 000001f6176bbcc0]   Total: 319 packets (1159495 bytes) demuxed
+[AVIOContext @ 000001f619740dc0] Statistics: 1245184 bytes read, 0 seeks
+[AVIOContext @ 000001f61988a9c0] Statistics: 0 bytes read, 0 seeks
+[AVIOContext @ 000001f61789e980] Statistics: 1135 bytes read, 0 seeks
+[AVIOContext @ 000001f61775f880] Statistics: 395 bytes read, 0 seeks
+
+Exiting with exit code 0
+
