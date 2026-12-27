@@ -25,6 +25,7 @@ from ...catalog.entries import (
 )
 from ...catalog.m3u_import import import_live_m3u
 from ...catalog.monitor import parse_interval_text
+from ...engine.fallback import FALLBACK_SOURCE_S
 from ...export.m3u import build_live_playlist, select_export_items, write_text
 from ...models import Event, Kind
 from ...recheck import CheckItem, CheckResult, RecheckJob, check_stream
@@ -33,7 +34,7 @@ from ...util import humanize_age, is_http_url
 from ..epg_picker import EpgPicker
 from ..monitor_driver import CaptureSlot, MonitorDriver
 from ..theme import bs, style_menu, ttk
-from ..fallback_dialog import FallbackDialog
+from ..fallback_dialog import FallbackDialog, next_run_id
 from .base import BaseTab
 
 STATUS_LABELS = {
@@ -827,6 +828,13 @@ class PlaylistTab(BaseTab):
         self.app.log_line(Kind.INFO, f"Verific {len(items)} streamuri (HTTP, fără Chrome)...")
 
     def handle_event(self, event: Event) -> bool:
+        if event.kind == Kind.FALLBACK and self._refresh is not None:
+            key, run_id = event.data["key"], event.data["run_id"]
+            slot = self._refresh.inflight.get(key)
+            if slot is not None and slot.run_id == run_id:
+                entry = self.app.catalog.get(key)
+                self.app.log_line(Kind.INFO, f"{entry.display_name if entry else key}: {event.message}")
+                return True
         if event.kind == Kind.FALLBACK:
             if self.fallback_dialog is not None:
                 self.fallback_dialog.on_event(event.data)
@@ -992,7 +1000,8 @@ class PlaylistTab(BaseTab):
 
         for key, slot in list(run.inflight.items()):
             # Plasă de siguranță: engine-ul are propriul timeout, dar nu ne bazăm doar pe el.
-            overdue = now - slot.started > settings.refresh_timeout_s + 30
+            limit = slot.sources * FALLBACK_SOURCE_S if slot.sources else settings.refresh_timeout_s
+            overdue = now - slot.started > limit + 30
             if slot.future.done() or overdue:
                 if not slot.future.done():
                     slot.future.cancel()
@@ -1019,7 +1028,7 @@ class PlaylistTab(BaseTab):
             if future is None:
                 self._stop_refresh("Chrome nu rulează; reîmprospătarea s-a oprit.")
                 return
-            run.inflight[key] = CaptureSlot(future, time.monotonic())
+            run.inflight[key] = _RefreshSlot(future, time.monotonic(), self._stream_url(key))
             self._next_manual_start = time.monotonic() + random.uniform(*MANUAL_STAGGER_S)
 
         self.app.set_status(
@@ -1033,7 +1042,6 @@ class PlaylistTab(BaseTab):
         self.app.root.after(300, self._refresh_pump)
 
     def _refresh_finished(self, run: "_RefreshRun", key: str, slot: CaptureSlot) -> None:
-        run.done += 1
         entry = self.app.catalog.get(key)
         name = entry.display_name if entry else key
 
@@ -1042,10 +1050,18 @@ class PlaylistTab(BaseTab):
         except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - anulat / eroare engine
             result = {"url": "", "referer": "", "reason": str(exc) or "anulat"}
 
+        if slot.sources:
+            self._fallback_finished(run, key, name, slot, result)
+            return
+
         url = result.get("url", "")
+        reason = result.get("reason") or "?"
+        if not url and not reason.lower().startswith("anti-bot") and self._start_fallback(run, key, name, slot, reason):
+            return  # canalul rămâne în lucru până termină sursele fallback
+
+        run.done += 1
         if not url:
             run.failed += 1
-            reason = result.get("reason") or "?"
             self.app.log_line(Kind.WARNING, f"{name}: niciun stream prins ({reason})")
             if reason.lower().startswith("anti-bot"):
                 # Insistența agravează blocarea: oprim tot și anunțăm și monitorizarea automată.
@@ -1063,6 +1079,58 @@ class PlaylistTab(BaseTab):
         self._update_row(key)
         self.app.log_line(Kind.INFO, f"{name}: " + ("stream nou prins." if changed else "același stream."))
         self._check_in_background(key)
+
+    def _stream_url(self, key: str) -> str:
+        record = self.app.streams.get(key)
+        return record.url if record else ""
+
+    def _start_fallback(self, run: "_RefreshRun", key: str, name: str,
+                        slot: "_RefreshSlot", reason: str) -> bool:
+        """Pornește sursele fallback în locul capturii eșuate (același slot din coadă)."""
+        record = self.app.streams.get(key)
+        sources = list(record.fallback_urls) if record else []
+        if not sources:
+            return False
+
+        dialog = self.fallback_dialog
+        if dialog is not None and dialog.key == key:
+            dialog.stop()  # nu testăm același canal de două ori în paralel
+
+        run_id = next_run_id()
+        future = self.app.safe(self.app.browser.test_fallbacks, key, sources, run_id)
+        if future is None:
+            return False
+
+        self.app.log_line(
+            Kind.WARNING,
+            f"{name}: niciun stream pe pagina principală ({reason}); încerc {len(sources)} surse fallback.",
+        )
+        run.inflight[key] = _RefreshSlot(future, time.monotonic(), slot.url_before,
+                                         sources=len(sources), run_id=run_id)
+        return True
+
+    def _fallback_finished(self, run: "_RefreshRun", key: str, name: str,
+                           slot: "_RefreshSlot", found: dict | None) -> None:
+        run.done += 1
+        url = (found or {}).get("url", "")
+        if not url:
+            run.failed += 1
+            why = (found or {}).get("reason") or "nicio sursă fallback validă"
+            self.app.log_line(Kind.WARNING, f"{name}: fără rezultat ({why})")
+            return
+
+        # Între timp streamul a fost schimbat din altă parte (Embed, dialog): acela e mai nou.
+        if self._stream_url(key) != slot.url_before:
+            self.app.log_line(Kind.INFO, f"{name}: stream schimbat între timp; ignor rezultatul fallback.")
+            return
+
+        self.app.streams.set_found(key, url, found.get("referer", ""))
+        self.app.streams.apply_check(key, ST_OK, "decodat cu FFmpeg")
+        run.captured += 1
+        self.app.save_streams()
+        self.app.notify_stream_changed(key, source=self)
+        self._update_row(key)
+        self.app.log_line(Kind.INFO, f"{name}: stream nou salvat din fallback.")
 
     def _check_in_background(self, key: str) -> None:
         """Verifică HTTP streamul abia prins, fără să blocheze interfața sau Chrome."""
@@ -1194,6 +1262,17 @@ class PlaylistTab(BaseTab):
             self.app.log_line(Kind.WARNING, warning)
         if len(selection.warnings) > 12:
             self.app.log_line(Kind.WARNING, f"... și încă {len(selection.warnings) - 12} avertismente EPG.")
+
+
+class _RefreshSlot(CaptureSlot):
+    """Canal în lucru: captura principală sau, dacă `sources` > 0, etapa fallback."""
+
+    def __init__(self, future, started: float, url_before: str,
+                 sources: int = 0, run_id: int = 0) -> None:
+        super().__init__(future, started)
+        self.url_before = url_before
+        self.sources = sources
+        self.run_id = run_id
 
 
 class _RefreshRun:

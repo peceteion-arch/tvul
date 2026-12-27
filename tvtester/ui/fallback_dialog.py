@@ -15,6 +15,11 @@ from .theme import ttk
 _RUN_IDS = itertools.count(1)
 
 
+def next_run_id() -> int:
+    """ID unic de testare, comun ferestrei și reîmprospătării automate."""
+    return next(_RUN_IDS)
+
+
 class FallbackDialog:
     def __init__(self, tab, key: str, name: str) -> None:
         self.tab, self.app, self.key, self.name = tab, tab.app, key, name
@@ -142,7 +147,7 @@ class FallbackDialog:
             return
         self.results.clear()
         self.refresh()
-        self.run_id = next(_RUN_IDS)
+        self.run_id = next_run_id()
         self.future = self.app.safe(self.app.browser.test_fallbacks, self.key, urls, self.run_id)
 
     def stop(self) -> None:
