@@ -84,6 +84,7 @@ COLUMNS = (
     ("mode", "EPG", 60, tk.CENTER),
     ("now", "Acum rulează", 170, tk.W),
     ("stream", "Stream", 120, tk.CENTER),
+    ("fallbacks", "Fallback", 70, tk.CENTER),
     ("checked", "Verificat", 95, tk.CENTER),
     ("monitor", "Următoarea", 215, tk.W),
 )
@@ -243,6 +244,9 @@ class PlaylistTab(BaseTab):
         self.menu.add_command(label="Reîmprospătează linkul (Chrome)", command=self.refresh_selected)
         self.menu.add_command(label="Copiază stream", command=self.copy_stream)
         self.menu.add_command(label="Copiază comandă VLC", command=self.copy_vlc)
+        self.menu.add_separator()
+        self.menu.add_command(label="➕ Adaugă sursă fallback…", command=self.add_fallback)
+        self.menu.add_command(label="✏️ Editează surse fallback…", command=self.edit_fallbacks)
 
         self.refresh_tree()
         self._update_epg_info()
@@ -400,11 +404,13 @@ class PlaylistTab(BaseTab):
 
         if record is None:
             stream_text, checked, tag = "— fără", "", "st_none"
+            fallback_text = ""
         else:
             stream_text = STATUS_ICONS.get(record.status, record.status)
             checked = humanize_age(record.last_check)
             tag = {"ok": "st_ok", "dead": "st_bad", "decoy": "st_bad", "blocked": "st_warn",
                    "error": "st_warn"}.get(record.status, "st_none")
+            fallback_text = f"{len(record.fallback_urls)} surse" if record.fallback_urls else ""
 
         mode = {EPG_AUTO: "auto", EPG_MANUAL: "manual", EPG_NONE: "fără"}[entry.epg_mode]
         values = (
@@ -416,6 +422,7 @@ class PlaylistTab(BaseTab):
             mode,
             now_text,
             stream_text,
+            fallback_text,
             checked,
             self._monitor_text(entry, record),
         )
@@ -686,6 +693,83 @@ class PlaylistTab(BaseTab):
         )
         self.app.to_clipboard(command)
         self.app.log_line(Kind.INFO, "Comanda VLC a fost copiată.")
+
+    # --------------------------------------------------------
+    # FALLBACK
+    # --------------------------------------------------------
+
+    def add_fallback(self) -> None:
+        """Adaugă un URL fallback la canalul selectat."""
+        entries = self._selected_entries()
+        if not entries:
+            messagebox.showinfo("Fallback", "Selectează un canal.")
+            return
+        entry = entries[0]
+        record = self.app.streams.get(entry.key)
+        if record is None:
+            messagebox.showinfo("Fallback", f"Canalul '{entry.display_name}' nu are stream principal.")
+            return
+
+        url = simpledialog.askstring(
+            "Sursă fallback",
+            f"URL fallback pentru '{entry.display_name}':\n"
+            f"(streamul principal: {record.url[:80]}{'...' if len(record.url) > 80 else ''})",
+            parent=self.app.root,
+        )
+        if not url or not url.strip():
+            return
+        url = url.strip()
+        if not is_http_url(url):
+            messagebox.showerror("Fallback", "URL-ul trebuie să înceapă cu http:// sau https://")
+            return
+        if url == record.url or url in record.fallback_urls:
+            messagebox.showinfo("Fallback", "Acest URL e deja adăugat.")
+            return
+
+        record.fallback_urls.append(url)
+        self.app.save_streams()
+        self._update_row(entry.key)
+        self.app.log_line(
+            Kind.INFO,
+            f"Fallback adăugat pentru {entry.display_name}: "
+            f"{len(record.fallback_urls)} surse fallback."
+        )
+
+    def edit_fallbacks(self) -> None:
+        """Arată și permite ștergerea surselor fallback ale canalului selectat."""
+        entries = self._selected_entries()
+        if not entries:
+            messagebox.showinfo("Fallback", "Selectează un canal.")
+            return
+        entry = entries[0]
+        record = self.app.streams.get(entry.key)
+        if record is None or not record.fallback_urls:
+            messagebox.showinfo("Fallback", f"Canalul '{entry.display_name}' nu are surse fallback.")
+            return
+
+        # Construim lista pentru dialog
+        items = [f"{i+1}. {url}" for i, url in enumerate(record.fallback_urls)]
+        choice = simpledialog.askinteger(
+            "Surse fallback",
+            f"Canal: {entry.display_name}\n\n"
+            f"Surse fallback existente:\n" + "\n".join(items) + "\n\n"
+            "Introdu numărul sursei de șters (0 = anulează):",
+            initialvalue=0,
+            minvalue=0,
+            maxvalue=len(record.fallback_urls),
+            parent=self.app.root,
+        )
+        if choice is None or choice == 0:
+            return
+
+        idx = choice - 1
+        removed = record.fallback_urls.pop(idx)
+        self.app.save_streams()
+        self._update_row(entry.key)
+        self.app.log_line(
+            Kind.INFO,
+            f"Fallback șters pentru {entry.display_name}: {removed[:60]}"
+        )
 
     # --------------------------------------------------------
     # EPG

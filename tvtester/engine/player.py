@@ -209,6 +209,36 @@ class PlayerMixin:
     def play(self):
         return self.submit(self._play())
 
+    async def _play_with_fallback(self, page: Page, stream_url: str, fallback_urls: list[str]) -> bool:
+        """Încearcă să redă streamul principal; dacă nu merge, trece prin fallback-uri."""
+        all_sources = [stream_url] + [u for u in fallback_urls if u.strip()]
+
+        for index, url in enumerate(all_sources):
+            label = "principal" if index == 0 else f"fallback {index}"
+            self._emit(Kind.STATUS, f"Încerc sursa {label}: {shorten(url, 80)}")
+
+            # Încearcă să pornești redarea pentru acest URL
+            started = await self._click_play_button(page) or await self._force_play(page)
+
+            if not started:
+                started = await self._click_player_center(page)
+
+            if started:
+                self._emit(Kind.VERDICT, f"Redare pornită pe sursa {label}.", data=True)
+                return True
+
+            if index < len(all_sources) - 1:
+                self._emit(
+                    Kind.WARNING,
+                    f"Sursa {label} nu a pornit. Încerc următoarea..."
+                )
+
+        self._emit(Kind.VERDICT, "Nicio sursă nu a pornit redarea.", data=False)
+        return False
+
+    def play_with_fallback(self, stream_url: str, fallback_urls: list[str]):
+        return self.submit(self._play_with_fallback(self._page, stream_url, fallback_urls))
+
     async def _drive_playback(self, page: Page, capture: Capture, guard=None) -> None:
         """Pornește redarea într-un tab de captură și așteaptă manifestul (cu pauza de «așezare»).
 
@@ -233,4 +263,3 @@ class PlayerMixin:
 
         if await wait_manifest(capture, CAPTURE_MANIFEST_GRACE_S):
             await settle(capture)
-

@@ -1,0 +1,40 @@
+
+=== https://canale-tv.net/channel/digi24.html
+  HTTP 200  https://canale-tv.net/channel/digi24.html  | referer=https://canale-tv.net/
+  BLOCAT DE APLICAȚIE  https://canale-tv.net/channel/disy.js
+  EȘUAT net::ERR_FAILED  https://canale-tv.net/channel/disy.js
+  CONSOLĂ Failed to load resource: net::ERR_FAILED
+  HTTP 200  https://canale-tv.net/channel/playfk.webp  | referer=https://canale-tv.net/channel/digi24.html
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  HTTP 200  https://flash1.bogulus1.cfd/news/usergenrk91a4gt.m3u8  | referer=https://canale-tv.net/
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  FRAME https://canale-tv.net/channel/digi24.html
+     text='LIVE UNMUTE'
+     video=['t=92.9 ready=4 err=-']
+
+=== https://canale-tv.net/channel/show1.html
+  HTTP 200  https://canale-tv.net/channel/show1.html  | referer=https://canale-tv.net/
+  BLOCAT DE APLICAȚIE  https://canale-tv.net/channel/disy.js
+  HTTP 200  https://canale-tv.net/channel/playfk.webp  | referer=https://canale-tv.net/channel/show1.html
+  EȘUAT net::ERR_FAILED  https://canale-tv.net/channel/disy.js
+  CONSOLĂ Failed to load resource: net::ERR_FAILED
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  HTTP 200  https://thor1.syndula001.cfd/schi1/usergendxn430rnd.m3u8  | referer=https://canale-tv.net/
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  CONSOLĂ Permissions policy violation: unload is not allowed in this document.
+  FRAME https://canale-tv.net/channel/show1.html
+     text='LIVE UNMUTE'
+     video=['t=58.5 ready=4 err=-']

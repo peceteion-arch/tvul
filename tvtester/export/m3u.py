@@ -29,6 +29,7 @@ class ExportItem:
     group: str
     referer: str
     url: str
+    fallback_urls: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -99,6 +100,7 @@ def select_export_items(
                 group=entry.group,
                 referer=record.referer or entry.referer or MAIN_URL,
                 url=url,
+                fallback_urls=list(record.fallback_urls),
             )
         )
 
@@ -134,6 +136,12 @@ def build_live_playlist(
         lines.append(f"#EXTINF:-1{attrs}, {label}")
         lines.append(f"#EXTVLCOPT:http-referrer={clean_text(item.referer) or MAIN_URL}")
         lines.append(item.url.strip())
+        # Scrie și sursele fallback ca rânduri M3U separate (aceeași etichetă, alt URL)
+        for fallback_url in getattr(item, "fallback_urls", []):
+            if fallback_url.strip():
+                lines.append(f"#EXTINF:-1{attrs}, {label} (fallback)")
+                lines.append(f"#EXTVLCOPT:http-referrer={clean_text(item.referer) or MAIN_URL}")
+                lines.append(fallback_url.strip())
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n" if items else header + "\n"

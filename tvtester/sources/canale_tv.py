@@ -39,7 +39,7 @@ from ..engine.candidates import mask_url
 from ..engine.embed_capture import EmbedCapture
 from ..engine.media_probe import ProbeStatus
 from ..engine.verification import probe_priority
-from ..js import JS_OPEN_IFRAME, JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
+from ..js import JS_READ_CHANNELS, JS_RELOAD_IFRAME, JS_REMOVE_IFRAME
 from ..models import Channel, Kind
 from ..util import first_line, is_http_url
 
@@ -47,12 +47,33 @@ from ..util import first_line, is_http_url
 # Ordinea capturilor verificate: un rezultat întârziat nu suprascrie o captură mai nouă.
 _CAPTURE_IDS = itertools.count(1)
 
+# Cerințele canale-tv.net pentru embed: iframe fără `sandbox`, cu referrer.
+# Toate atributele se pun ÎNAINTE de `src` și de inserarea în pagină.
+JS_OPEN_IFRAME = """
+([id, url]) => {
+    document.getElementById(id)?.remove();
+
+    const f = document.createElement('iframe');
+    f.id = id;
+    f.referrerPolicy = 'no-referrer-when-downgrade';
+    f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+    f.allowFullscreen = true;
+    f.setAttribute('scrolling', 'no');
+    f.setAttribute('frameborder', '0');
+    f.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;' +
+                      'z-index:2147483647;background:#000';
+    f.src = url;
+    document.body.appendChild(f);
+}
+"""
+
 
 class CanaleTvMixin:
     """Metode specifice canale-tv.net (iframe cu embed, `input.embed-field`)."""
 
     _embed_capture: EmbedCapture | None = None  # captura activă de pe pagina principală
     _embed_url: str = ""                        # canalul încărcat în iframe
+    _parent_url: str = ""                       # pagina de pe care s-au citit canalele
 
     # --------------------------------------------------------
     # READ CHANNELS
@@ -75,6 +96,8 @@ class CanaleTvMixin:
             self._emit(Kind.CHANNELS, data=[])
             return []
 
+        # Ținută separat: `_main_url` se schimbă la orice pagină deschisă.
+        self._parent_url = page.url
         raw = await page.locator(EMBED_SELECTOR).evaluate_all(JS_READ_CHANNELS)
 
         channels: list[Channel] = []
@@ -96,7 +119,7 @@ class CanaleTvMixin:
             # engine-ul raportează doar ce a găsit pe pagină.
             channels.append(
                 Channel(name=name, url=url, display_label=name, tvg_name=name,
-                        referer=self._main_url)
+                        referer=self._parent_url)
             )
 
         self._emit(Kind.STATUS, f"Canale găsite: {len(channels)}")
@@ -119,10 +142,10 @@ class CanaleTvMixin:
 
         # Iframe-ul trebuie injectat într-o pagină de pe host-ul principal
         # (embed-urile verifică de obicei referrer-ul).
-        current_host = urlparse(page.url).hostname
-        main_host = urlparse(self._main_url).hostname
-        if current_host != main_host and not await self._open_page(self._main_url):
+        parent = self._parent_url or self._main_url
+        if urlparse(page.url).hostname != urlparse(parent).hostname and not await self._open_page(parent):
             return
+        self._emit(Kind.INFO, f"Pagina părinte a iframe-ului: {page.url}")
 
         # Captura rămâne activă și după ce această metodă se termină.
         self._embed_url = channel_url
@@ -222,7 +245,7 @@ class CanaleTvMixin:
         else:
             await self._stop_embed_capture()
             self._embed_url = ""
-            await self._open_page(self._main_url)
+            await self._open_page(self._parent_url or self._main_url)
 
     def reload_channel(self):
         return self.submit(self._reload_channel())
@@ -387,7 +410,8 @@ class CanaleTvMixin:
 
     async def _capture_flow(self, page: Page, capture: Capture, channel_url: str) -> None:
         # Iframe-ul trebuie injectat într-o pagină de pe host-ul principal (referrer).
-        response = await page.goto(self._main_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+        parent = self._parent_url or self._main_url
+        response = await page.goto(parent, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
         await check_antibot(page, response)
 
         await asyncio.sleep(random.uniform(*HUMAN_DELAY_S))

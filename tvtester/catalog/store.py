@@ -235,6 +235,7 @@ class StreamStore:
             fresh.refresh_due = current.refresh_due
             fresh.attempts = current.attempts
             fresh.giveups = current.giveups
+            fresh.fallback_urls = list(current.fallback_urls)
             fresh.errors = current.errors
         self.records[key] = fresh
         return True

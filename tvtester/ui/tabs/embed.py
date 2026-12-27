@@ -240,7 +240,10 @@ class EmbedTab(BaseTab):
         channels: list[Channel] = []
 
         for item in raw:
-            entry = catalog.find(item.url, item.name)
+            # Întâi numele exact de pe site: site-ul își schimbă adresele embed.
+            entry = next((e for e in catalog.entries if e.source_label == item.name), None)
+            if entry is None:
+                entry = catalog.find(item.url, item.name)
 
             if entry is None:
                 tvg_id = guide.auto_match(item.name) if guide else ""
@@ -261,7 +264,12 @@ class EmbedTab(BaseTab):
                     f"Canal nou în catalog: {item.name}"
                     + (f" (EPG: {tvg_id})" if tvg_id else " (fără EPG; alege-l în tabul Playlist)"),
                 )
-            elif not entry.embed_url:
+            elif entry.embed_url != item.url:
+                if entry.embed_url:
+                    self.app.log_line(
+                        Kind.INFO,
+                        f"Adresă embed actualizată: {item.name}: {entry.embed_url} -> {item.url}",
+                    )
                 entry.embed_url = item.url
                 learned += 1
                 known += 1
@@ -279,7 +287,7 @@ class EmbedTab(BaseTab):
         self.app.log_line(
             Kind.INFO,
             f"Au fost găsite {len(raw)} canale ({known} cunoscute, {new} noi, "
-            f"{learned} cu pagină embed nou învățată).",
+            f"{learned} cu pagină embed nouă sau actualizată).",
         )
         if not raw:
             self.app.log_line(Kind.WARNING, "Nu au fost găsite câmpuri embed.")

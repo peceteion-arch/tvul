@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 from urllib.parse import urlparse
 
@@ -141,6 +141,7 @@ class StreamRecord:
     attempts: int = 0     # reîmprospătări încercate în avaria curentă
     giveups: int = 0      # de câte ori s-a renunțat la rând (crește pauza dintre reîncercări)
     errors: int = 0       # erori de rețea consecutive (nu pornesc reîmprospătare)
+    fallback_urls: list[str] = field(default_factory=list)  # surse fallback suplimentare
 
     _INT_FIELDS = ("attempts", "giveups", "errors")
 
@@ -156,6 +157,15 @@ class StreamRecord:
                 continue
             data[key] = max(0, _int(value)) if key in cls._INT_FIELDS else _str(value)
         data["status"] = status if status in STREAM_STATUSES else ST_UNKNOWN
+        # Fallback URLs: listă de stringuri, tolerantă la JSON vechi fără câmp
+        raw_fallbacks = raw.get("fallback_urls", [])
+        if isinstance(raw_fallbacks, list):
+            data["fallback_urls"] = [
+                u.strip() for u in raw_fallbacks
+                if isinstance(u, str) and u.strip()
+            ]
+        else:
+            data["fallback_urls"] = []
         return cls(**data)
 
     def to_dict(self) -> dict[str, Any]:
