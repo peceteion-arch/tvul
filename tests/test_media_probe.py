@@ -27,6 +27,17 @@ VIDEO = {"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 7
 AUDIO = {"codec_type": "audio", "codec_name": "aac"}
 
 
+def framecrc(video=100, audio=188):
+    """Stdout `framecrc` simulat. `None` = pista nu e mapată, `0` = fără cadre."""
+    tracks = [(kind, n) for kind, n in (("video", video), ("audio", audio)) if n is not None]
+    lines = ["#software: Lavf60.16.100"]
+    for index, (kind, _) in enumerate(tracks):
+        lines += [f"#tb {index}: 1/48000", f"#media_type {index}: {kind}"]
+    for index, (_, n) in enumerate(tracks):
+        lines += [f"{index},{i:>11},{i:>11},        1,     4096, 0x9c3aee18" for i in range(n)]
+    return "\n".join(lines) + "\n"
+
+
 def cand(url=URL, referer=REFERER):
     return StreamCandidate(url=url, referer=referer, method="GET", status=200,
                            content_type="application/vnd.apple.mpegurl",
@@ -43,7 +54,7 @@ class FakeRun:
 
     def __init__(self, probe=None, decode=None):
         self.probe = probe if probe is not None else subprocess.CompletedProcess([], 0, probe_json(VIDEO, AUDIO), "")
-        self.decode = decode if decode is not None else subprocess.CompletedProcess([], 0, "", "")
+        self.decode = decode if decode is not None else subprocess.CompletedProcess([], 0, framecrc(), "")
         self.calls: list[tuple[list[str], dict]] = []
 
     def __call__(self, cmd, **kwargs):
@@ -91,7 +102,7 @@ def test_video_and_audio_decoded_is_valid(fake):
 
 
 def test_video_without_audio_is_video_only(fake):
-    f = fake(probe=proc(0, probe_json(VIDEO)))
+    f = fake(probe=proc(0, probe_json(VIDEO)), decode=proc(0, framecrc(audio=None)))
     r = run()
     assert r.status is ProbeStatus.VIDEO_ONLY
     assert r.has_video and not r.has_audio
@@ -101,7 +112,7 @@ def test_video_without_audio_is_video_only(fake):
 
 
 def test_audio_without_video_is_audio_only(fake):
-    f = fake(probe=proc(0, probe_json(AUDIO)))
+    f = fake(probe=proc(0, probe_json(AUDIO)), decode=proc(0, framecrc(video=None)))
     r = run()
     assert r.status is ProbeStatus.AUDIO_ONLY
     assert r.has_audio and not r.has_video
@@ -112,7 +123,7 @@ def test_audio_without_video_is_audio_only(fake):
 
 def test_attached_picture_is_not_a_video_track(fake):
     cover = dict(VIDEO, disposition={"attached_pic": 1})
-    fake(probe=proc(0, probe_json(cover, AUDIO)))
+    fake(probe=proc(0, probe_json(cover, AUDIO)), decode=proc(0, framecrc(video=None)))
     r = run()
     assert r.status is ProbeStatus.AUDIO_ONLY
     assert not r.has_video
@@ -278,13 +289,29 @@ def test_probe_requests_json_with_format_and_streams(fake):
     assert "-show_format" in cmd and "-show_streams" in cmd
 
 
-def test_decode_is_limited_to_five_seconds_and_writes_nothing(fake):
+def test_decode_is_limited_to_ten_seconds_and_writes_nothing(fake):
     f = fake()
     run(sample_seconds=60)
     cmd = f.cmd(FFMPEG)
-    assert cmd[cmd.index("-t") + 1] == "5"
-    assert cmd[-3:] == ["-f", "null", "-"]
+    assert cmd[cmd.index("-t") + 1] == "10"
+    assert cmd[-3:] == ["-f", "framecrc", "-"]
+
+
+def test_default_sample_is_ten_seconds(fake):
+    f = fake()
+    run()
+    cmd = f.cmd(FFMPEG)
+    assert cmd[cmd.index("-t") + 1] == "10"
+
+
+def test_decode_keeps_xerror_without_abort_on(fake):
+    f = fake()
+    run()
+    cmd = f.cmd(FFMPEG)
     assert "-xerror" in cmd
+    assert "-abort_on" not in cmd
+    assert not any("empty_output" in arg for arg in cmd)
+    assert cmd[cmd.index("-v") + 1] == "error"  # fără mesaje informative în stderr
 
 
 def test_shorter_sample_is_respected(fake):
@@ -356,21 +383,6 @@ def test_token_separate_in_error_is_redacted(fake):
     assert "xyz" not in r.detail and "expired" not in r.detail
     # Detail includes exit code prefix and both redacted tokens
     assert "token=<redacted>" in r.detail
-
-
-def test_ffmpeg_exit_zero_but_empty_output_returns_unknown(fake):
-    """Exit code 0 with empty_output_stream → UNKNOWN, not VALID.
-
-    When both tracks are mapped but FFmpeg cannot identify which one produced
-    no data, the status must be UNKNOWN — not VIDEO_ONLY or AUDIO_ONLY.
-    """
-    fake(decode=proc(0, "", "empty_output_stream for all mapped streams"))
-    r = run()
-    assert r.status is ProbeStatus.UNKNOWN
-    assert r.decode_ok is False
-    assert r.reason == "no_decode_output"
-    # FFprobe info is preserved
-    assert r.has_video and r.has_audio
 
 
 def test_http_403_in_ffmpeg_stage_returns_unknown(fake):
@@ -468,61 +480,74 @@ def test_valueerror_from_urlparse_does_not_escape_probe_candidate(monkeypatch):
     assert r.reason == "unsupported_url"
 
 
-def test_video_decoded_audio_empty_not_valid(fake):
-    """FFprobe sees both tracks; FFmpeg empty_output_stream → UNKNOWN, not VALID.
+# ---------------------------------------------------------------- producția la ieșire
 
-    We cannot identify which specific stream was empty without per-stream
-    counters, so the result is UNKNOWN, not VIDEO_ONLY.
-    """
-    fake(decode=proc(0, "", "empty_output_stream for stream #1 (audio)"))
+@pytest.mark.parametrize("video, audio", [(0, 0), (100, 0), (0, 188)],
+                         ids=["nimic", "fara_audio", "fara_video"])
+def test_exit_zero_with_a_mapped_track_without_frames_is_unknown(fake, video, audio):
+    fake(decode=proc(0, framecrc(video, audio)))
     r = run()
     assert r.status is ProbeStatus.UNKNOWN
-    assert r.decode_ok is False
-    assert r.reason == "no_decode_output"
-    # FFprobe info preserved
-    assert r.has_video and r.has_audio
+    assert r.reason == "no_decode_output" and r.decode_ok is False
+    assert r.detail == f"cadre produse: video={video}, audio={audio}"
+    assert r.has_video and r.has_audio and r.video_codecs == ("h264",)
 
 
-def test_audio_decoded_video_empty_not_valid(fake):
-    """FFprobe sees both tracks; FFmpeg empty_output_stream → UNKNOWN, not VALID.
-
-    Which stream was empty cannot be determined → UNKNOWN.
-    """
-    fake(decode=proc(0, "", "empty_output_stream for stream #0 (video)"))
+@pytest.mark.parametrize("stream, counts", [
+    (VIDEO, {"video": 0, "audio": None}),
+    (AUDIO, {"video": None, "audio": 0}),
+], ids=["video", "audio"])
+def test_single_track_without_frames_is_unknown(fake, stream, counts):
+    fake(probe=proc(0, probe_json(stream)), decode=proc(0, framecrc(**counts)))
     r = run()
-    assert r.status is ProbeStatus.UNKNOWN
-    assert r.decode_ok is False
-    assert r.reason == "no_decode_output"
-    assert r.has_video and r.has_audio
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "no_decode_output"
 
 
-def test_both_tracks_decoded_is_valid(fake):
-    """Both video and audio decoded cleanly → VALID."""
-    fake(decode=proc(0, "", ""))
+@pytest.mark.parametrize("stdout", [
+    "",
+    "frame=100\nprogress=end\n",
+    "0,          0,          0,        1,     4096, 0x9c3aee18\n",  # fără antet
+    "#media_type 0: video\n#media_type 1: audio\n"
+    "0, 0, 0, 1, 0, 0x00000000\n1, 0, 0, 1024, 0, 0x00000000\n",     # cadre vide
+], ids=["gol", "alt_format", "fara_antet", "marime_zero"])
+def test_exit_zero_without_confirmed_frames_is_unknown(fake, stdout):
+    fake(decode=proc(0, stdout))
+    r = run()
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "no_decode_output"
+
+
+@pytest.mark.parametrize("video, audio", [(1, 1), (100, 188)])
+def test_frames_on_both_tracks_is_valid(fake, video, audio):
+    fake(decode=proc(0, framecrc(video, audio)))
     r = run()
     assert r.status is ProbeStatus.VALID
-    assert r.decode_ok is True
+    assert r.decode_ok is True and r.reason == ""
 
 
-def test_pista_lipsa_identificata_fara_ambiguitate(fake):
-    """Single mapped stream (video-only) with empty_output_stream → UNKNOWN,
-    not VIDEO_ONLY (there is no audio track to report)."""
-    # Only video track; FFmpeg reports empty output for that single stream
-    f = fake(probe=proc(0, probe_json(VIDEO)))
-    f.decode = proc(0, "", "empty_output_stream detected")
+def test_framecrc_side_data_and_crlf_are_accepted(fake):
+    stdout = ("#media_type 0: video\r\n#media_type 1: audio\r\n"
+              "0,         -1,          0,        0,      480, 0xd370182c, S=1, Quality stats\r\n"
+              "1,          0,          0,     1024,     2048, 0x9c3aee18\r\n")
+    fake(decode=proc(0, stdout))
+    assert run().status is ProbeStatus.VALID
+
+
+@pytest.mark.parametrize("rc, reason", [(0, "decode_errors"), (1, "decode_failed")])
+def test_decode_error_is_invalid_even_with_frames(fake, rc, reason):
+    fake(decode=proc(rc, framecrc(), "Error submitting packet to decoder: Invalid data found"))
     r = run()
-    assert r.status is ProbeStatus.UNKNOWN
-    assert r.reason == "no_decode_output"
-    assert r.decode_ok is False
+    assert r.status is ProbeStatus.INVALID
+    assert r.reason == reason and r.decode_ok is False
 
 
-def test_pista_lipsa_neidentificabila_unknown(fake):
-    """Both tracks mapped, empty_output_stream without which one → UNKNOWN."""
-    fake(decode=proc(0, "", "empty_output_stream"))
+@pytest.mark.parametrize("video, audio", [(100, 188), (0, 0)])
+def test_network_error_with_exit_zero_is_unknown(fake, video, audio):
+    fake(decode=proc(0, framecrc(video, audio), "[http @ 0x1] HTTP error 404 Not Found"))
     r = run()
-    assert r.status is ProbeStatus.UNKNOWN
-    assert r.reason == "no_decode_output"
+    assert r.status is ProbeStatus.UNKNOWN and r.reason == "network_error"
 
+
+# ---------------------------------------------------------------- rețea și decodare
 
 def test_http_403_explicit_is_unknown(fake):
     """Explicit HTTP error 403 in stderr → UNKNOWN."""
@@ -568,23 +593,6 @@ def test_ssl_certificate_error_is_unknown(fake):
     r = run()
     assert r.status is ProbeStatus.UNKNOWN
     assert r.reason == "network_error"
-
-
-def test_ffmpeg_nonzero_exit_with_empty_output_stream_is_unknown(fake):
-    """FFmpeg exits non-zero and stderr contains empty_output_stream.
-
-    This must produce UNKNOWN / no_decode_output / decode_ok=False,
-    with FFprobe info preserved — not INVALID and not network_error.
-    """
-    fake(decode=proc(1, "", "empty_output_stream: no data produced for stream 1"))
-    r = run()
-    # All three values explicitly checked
-    assert r.status is ProbeStatus.UNKNOWN, f"expected UNKNOWN, got {r.status}"
-    assert r.reason == "no_decode_output", f"expected no_decode_output, got {r.reason}"
-    assert r.decode_ok is False, f"expected decode_ok=False, got {r.decode_ok}"
-    # FFprobe info preserved
-    assert r.has_video and r.has_audio
-
 
 
 def test_http_403_with_generic_trailing_line_is_unknown(fake):

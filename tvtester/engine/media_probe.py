@@ -4,8 +4,10 @@ Serviciu izolat, fără dependențe de UI, browser sau CDP. Etape:
 
 1. FFprobe identifică pistele (audio/video), codecurile, rezoluția și formatul.
    Exit code 0 nu e suficient: trebuie să existe cel puțin o pistă audio/video.
-2. FFmpeg decodează cel mult 5 secunde, cu ieșire null (nimic nu se scrie pe
-   disc), doar dacă FFprobe a găsit piste.
+2. FFmpeg decodează cel mult 10 secunde, doar dacă FFprobe a găsit piste.
+   Ieșirea este `framecrc` pe stdout (nimic nu se scrie pe disc): o linie pentru
+   fiecare cadru produs, cu indexul pistei. Exit code 0 nu e suficient: fiecare
+   pistă mapată trebuie să producă cel puțin un cadru.
 
 Funcția `probe_candidate` e sincronă și blochează cât durează subprocesele
 (limitate de timeout-uri); se apelează dintr-un worker, nu din thread-ul UI.
@@ -43,11 +45,18 @@ FFPROBE_FALLBACK = r"C:\ffmpeg\bin\ffprobe.exe"
 
 DEFAULT_PROBE_TIMEOUT_S = 15.0
 DEFAULT_DECODE_TIMEOUT_S = 20.0
-MAX_SAMPLE_SECONDS = 5.0
+MAX_SAMPLE_SECONDS = 10.0
 
 # Protocoalele permise pentru intrare și pentru segmentele referite de manifest
 # (blochează `file:`, `concat:` etc. dintr-un manifest primit de pe web).
 _PROTOCOL_WHITELIST = "http,https,tcp,tls,crypto,data"
+
+# Antetul `framecrc` (`#media_type 0: video`) și liniile de cadre
+# (`stream, dts, pts, durată, mărime, crc[, date suplimentare]`).
+_MEDIA_TYPE_RE = re.compile(r"#media_type\s+(\d+)\s*:\s*(\w+)")
+_FRAME_RE = re.compile(
+    r"\s*(\d+),\s*-?\d+,\s*-?\d+,\s*-?\d+,\s*(\d+),\s*0x[0-9a-fA-F]+"
+)
 
 _DETAIL_MAX = 200
 SNIFF_TIMEOUT_S = 8.0
@@ -207,14 +216,20 @@ def _ffprobe_cmd(exe: str, url: str, referer: str, input_args=()) -> list[str]:
 
 def _ffmpeg_cmd(exe: str, url: str, referer: str, has_video: bool, has_audio: bool,
                 sample_s: float, input_args=()) -> list[str]:
+    # `-v error`: stderr conține numai erori; statisticile vin separat, pe stdout.
     cmd = [exe, "-hide_banner", "-nostdin", "-v", "error", "-xerror",
-           "-abort_on", "empty_output+empty_output_stream",
            *_http_args(referer), *input_args, "-i", url]
     if has_video:
         cmd += ["-map", "0:v:0"]
     if has_audio:
         cmd += ["-map", "0:a:0"]
-    cmd += ["-t", f"{sample_s:g}", "-f", "null", "-"]
+    cmd += ["-t", f"{sample_s:g}"]
+    # Encoderele implicite ale muxerului `null`: cadrele video nu se convertesc.
+    if has_video:
+        cmd += ["-c:v", "wrapped_avframe"]
+    if has_audio:
+        cmd += ["-c:a", "pcm_s16le"]
+    cmd += ["-f", "framecrc", "-"]
     return cmd
 
 
@@ -325,6 +340,27 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+def _count_output_frames(raw: str) -> dict[str, int]:
+    """Cadrele nevide produse de FFmpeg, pe tip de pistă (`video`, `audio`).
+
+    Pentru audio, o linie este un cadru PCM (un bloc de samples). Liniile fără
+    antet `#media_type` sau neconforme nu se numără.
+    """
+    kinds: dict[str, str] = {}
+    counts = {"video": 0, "audio": 0}
+    for line in (raw or "").splitlines():
+        header = _MEDIA_TYPE_RE.match(line)
+        if header:
+            kinds[header.group(1)] = header.group(2)
+            continue
+        frame = _FRAME_RE.match(line)
+        if frame and int(frame.group(2)) > 0:
+            kind = kinds.get(frame.group(1))
+            if kind in counts:
+                counts[kind] += 1
+    return counts
+
+
 # ---------------------------------------------------------------- serviciu
 
 def probe_candidate(
@@ -425,26 +461,24 @@ def _probe(candidate: StreamCandidate, ffprobe_path, ffmpeg_path, probe_timeout:
         if _is_network_error(full_stderr, url):
             return MediaProbeResult(ProbeStatus.UNKNOWN, reason="network_error",
                                     detail=detail, **info)
-        # empty_output_stream or empty_output in stderr means no data was produced
-        if re.search(r"empty_output(?:_stream)?", full_stderr, re.IGNORECASE):
-            return MediaProbeResult(ProbeStatus.UNKNOWN, decode_ok=False,
-                                    reason="no_decode_output", detail=detail, **info)
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
                                 reason="decode_failed", detail=detail, **info)
-    # --- Exit code 0 ---
-    # FFmpeg produced empty output for one or more mapped streams.
-    # Without FFmpeg's per-stream output count we cannot tell which stream
-    # was empty. Return UNKNOWN, not VIDEO_ONLY or AUDIO_ONLY.
-    if re.search(r"empty_output(?:_stream)?", full_stderr, re.IGNORECASE):
-        return MediaProbeResult(ProbeStatus.UNKNOWN, decode_ok=False,
-                                reason="no_decode_output",
-                                detail=err[:_DETAIL_MAX], **info)
+    # --- Exit code 0: nu dovedește nici absența erorilor, nici producția ---
     if err:
-        # Real decoding errors in stderr (exit 0 but warnings present)
+        if _is_network_error(full_stderr, url):
+            return MediaProbeResult(ProbeStatus.UNKNOWN, reason="network_error",
+                                    detail=err, **info)
+        # Real decoding errors in stderr (exit 0 but errors logged)
         return MediaProbeResult(ProbeStatus.INVALID, decode_ok=False,
-                                reason="decode_errors", detail=err[:_DETAIL_MAX], **info)
-    # Clean exit 0, no empty_output, no errors:
-    # Confirm both mapped tracks actually decoded
+                                reason="decode_errors", detail=err, **info)
+
+    frames = _count_output_frames(dec.stdout)
+    mapped = [kind for kind, present in (("video", has_video), ("audio", has_audio)) if present]
+    if not all(frames[kind] > 0 for kind in mapped):
+        produced = ", ".join(f"{kind}={frames[kind]}" for kind in mapped)
+        return MediaProbeResult(ProbeStatus.UNKNOWN, decode_ok=False, reason="no_decode_output",
+                                detail=f"cadre produse: {produced}", **info)
+
     if has_video and has_audio:
         status = ProbeStatus.VALID
     elif has_video:
