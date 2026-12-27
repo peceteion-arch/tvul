@@ -88,6 +88,8 @@ class BrowserCore:
         """Pregătește starea pentru o nouă operație (canal, scanare etc.)."""
         self._activity = activity
         self._repeat_counts.clear()
+        if diag := getattr(self, "_diag", None):  # creat de SnifferMixin
+            diag.new_session()
         self._scripts_seen.clear()
         self._manifests_seen.clear()
         self._inspected_manifests.clear()

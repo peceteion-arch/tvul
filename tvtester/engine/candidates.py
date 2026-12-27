@@ -31,7 +31,7 @@ _MEDIA_SIGNAL_RE = re.compile(
 # Parametrii sensibili din query: se maschează valoarea, se păstrează numele.
 _SENSITIVE_QUERY_KEYS = frozenset({
     "token", "key", "apikey", "api_key", "api-key", "sig", "signature",
-    "auth", "authorization", "password", "secret", "jwt", "access_token",
+    "auth", "authorization", "password", "secret", "jwt", "access_token", "tkn",
 })
 
 # Headeri care nu se păstrează niciodată (credentiale).

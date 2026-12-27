@@ -17,11 +17,13 @@ from ..config import (
     MANIFEST_RE,
     SEGMENT_RE,
     STREAM_CONTENT_TYPE_RE,
+    USE_CDP_OBSERVER,
     XHR_FETCH_SKIP_RE,
 )
 from ..models import Kind
 from ..util import first_line, is_http_url, shorten
 from .candidates import mask_url
+from .diagnostics import DiagnosticRecorder, is_asp_php_url, mask_diag_url
 
 
 class SnifferMixin:
@@ -37,6 +39,7 @@ class SnifferMixin:
 
     def _on_response(self, response) -> None:
         """Detectează manifestul (.m3u8/.mpd), segmentele, WASM, payload-uri /p/ și XHR/FETCH."""
+        diagnostic = self._observe_diagnostic(response)  # inclusiv 4xx/5xx
         if response.status >= 400:
             return
 
@@ -99,7 +102,8 @@ class SnifferMixin:
                         self._inspect_manifest(url, referer), self._loop
                     )
             elif is_media_ct and not is_segment:
-                if not XHR_FETCH_SKIP_RE.search(url):
+                # Cele diagnostice au deja linia lor, cu URL mascat.
+                if not diagnostic and not XHR_FETCH_SKIP_RE.search(url):
                     self._emit_limited(
                         Kind.NETWORK,
                         f"Media Content-Type [{ct_short or 'unknown'}]: {url}",
@@ -126,6 +130,39 @@ class SnifferMixin:
                     f"{mask_url(url)}",
                 )
                 self._observe_candidate(response, path, ct_lower)
+
+    # --- Diagnostic .asp/.php + application/octet-stream (strict pasiv) ---
+
+    _diag: DiagnosticRecorder | None = None
+
+    def _diagnostics(self) -> DiagnosticRecorder:
+        if self._diag is None:
+            self._diag = DiagnosticRecorder()
+        return self._diag
+
+    def _observe_diagnostic(self, response) -> bool:
+        """True dacă răspunsul e o observație diagnostică. Nu aruncă niciodată."""
+        try:
+            diagnostic, message = self._diagnostics().observe(response)
+            if message:
+                self._emit(Kind.NETWORK, message)
+            return diagnostic
+        except Exception:  # noqa: BLE001 - nu perturbăm detectarea existentă
+            return False
+
+    def _watch_initiators(self, target) -> None:
+        """Pornește în fundal ascultarea CDP pentru pagină sau iframe."""
+        context = getattr(self, "_context", None)
+        if not USE_CDP_OBSERVER or context is None or self._loop is None or self._closing:
+            return
+        asyncio.run_coroutine_threadsafe(
+            self._diagnostics().watch(context, target), self._loop
+        )
+
+    def _unwatch_initiators(self, target) -> None:
+        if self._loop is None or self._closing:
+            return
+        asyncio.run_coroutine_threadsafe(self._diagnostics().unwatch(target), self._loop)
 
     def _observe_candidate(self, response, path: str, ct_lower: str) -> None:
         """Descoperire: identifică URL-uri candidate alternative (XHR/FETCH HTML).
@@ -238,6 +275,13 @@ class SnifferMixin:
         )
         page.on("requestfailed", self._on_request_failed)
         page.on("framenavigated", self._on_frame_navigated)
+        # Diagnostic: CDP pe pagină și pe iframe-urile cross-origin (doar citire).
+        self._watch_initiators(page)
+        page.on(
+            "framenavigated",
+            lambda frame: frame.parent_frame is not None and self._watch_initiators(frame),
+        )
+        page.on("framedetached", self._unwatch_initiators)
 
     def _on_console(self, message) -> None:
         text = message.text.strip()
@@ -258,10 +302,11 @@ class SnifferMixin:
         if any(noise in failure for noise in IGNORED_NETWORK_FAILURES):
             return
 
+        url = mask_diag_url(request.url) if is_asp_php_url(request.url) else request.url
         self._emit_limited(
             Kind.NETWORK,
             f"{request.method} {request.resource_type} {failure}: "
-            f"{shorten(request.url)}",
+            f"{shorten(url)}",
         )
 
     def _on_frame_navigated(self, frame) -> None:
