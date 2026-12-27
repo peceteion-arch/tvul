@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import queue
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -16,6 +17,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
+
+import certifi
 
 from .catalog.entries import ST_BLOCKED, ST_DEAD, ST_DECOY, ST_ERROR, ST_OK
 from .config import DECOY_MARKERS
@@ -47,7 +50,19 @@ class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_OPENER = urllib.request.build_opener(_HttpOnlyRedirect)
+def _build_opener() -> urllib.request.OpenerDirector:
+    """Opener cu bundle-ul CA din `certifi`.
+
+    `create_default_context` păstrează active verificarea certificatului
+    (CERT_REQUIRED) și a hostname-ului.
+    """
+    context = ssl.create_default_context(cafile=certifi.where())
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=context), _HttpOnlyRedirect
+    )
+
+
+_OPENER = _build_opener()
 
 
 def _origin(url: str) -> str:
