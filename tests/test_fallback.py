@@ -4,8 +4,8 @@ import asyncio
 from concurrent.futures import Future
 
 from tvtester.catalog.entries import StreamRecord
-from tvtester.engine import fallback
 from tvtester.engine.fallback import FallbackMixin, is_good
+from tvtester.engine.fallback_probe import CandidateTracker
 from tvtester.engine.media_probe import MediaProbeResult, ProbeStatus
 from tvtester.engine.verification import VerifiedCandidate
 from tvtester.export.m3u import ExportItem, build_live_playlist
@@ -59,7 +59,7 @@ def test_only_valid_non_segment_is_good():
     assert is_good(_verified("http://x/stream", fmt="matroska,webm"))
 
 
-def test_direct_manifest_uses_existing_service():
+def test_direct_manifest_uses_existing_probe():
     class Service:
         def __init__(self, status):
             self.status = status
@@ -69,10 +69,13 @@ def test_direct_manifest_uses_existing_service():
             future.set_result(_verified(candidates[0].url, self.status))
             return {candidates[0].url: future}
 
+        def close(self):
+            pass
+
     engine = FallbackMixin()
-    engine._context, engine._closing = object(), False
+    engine._context, engine._closing, engine._emit = object(), False, lambda *a, **k: None
     for status, ok in ((ProbeStatus.VALID, True), (ProbeStatus.INVALID, False)):
-        engine._verification = Service(status)
+        engine._new_tracker = lambda label, s=status: CandidateTracker(engine._emit, label, Service(s))
         found, _ = asyncio.run(engine._try_fallback_source("http://x/a.m3u8", lambda *a, **k: None))
         assert (found is not None) is ok
 
