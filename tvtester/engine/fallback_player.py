@@ -15,6 +15,22 @@ from playwright.async_api import Page
 from ..js import JS_VIDEO_STATE
 from ..models import Kind
 from ..util import first_line
+from .fallback_probe import is_ad
+
+def _in_ad(frame) -> bool:
+    """Frame de reclamă sau copil al unuia (inclusiv `about:blank`)."""
+    while frame is not None:
+        if is_ad(frame.url):
+            return True
+        frame = frame.parent_frame
+    return False
+
+
+# Pentru diagnostic când PLAY nu e găsit: ce se poate apăsa în frame.
+_CLICKABLE_JS = """() => [...document.querySelectorAll(
+    'button, video, [role=button], [onclick], [id*=play i], [class*=play i]')]
+    .filter(e => e.getBoundingClientRect().width > 0).slice(0, 12)
+    .map(e => e.cloneNode(false).outerHTML.slice(0, 160))"""
 
 GATE = "#playerGateBtn"
 CONTROLS = "#playerControls"
@@ -98,6 +114,8 @@ class GatedPlayer:
     async def _videos(self) -> list[tuple[int, dict]]:
         found = []
         for number, frame in enumerate(self.page.frames):
+            if _in_ad(frame):
+                continue        # o reclamă care rulează nu înseamnă că playerul merge
             try:
                 states = await frame.evaluate(JS_VIDEO_STATE)
             except PlaywrightError:
@@ -117,6 +135,8 @@ class GatedPlayer:
 
     async def _find_control(self):
         for frame in self.page.frames:
+            if _in_ad(frame):
+                continue
             for selector in PLAY_CONTROLS:
                 try:
                     locator = frame.locator(selector)
@@ -128,6 +148,8 @@ class GatedPlayer:
                     continue
         # Controale native HTML5: click chiar pe elementul video oprit.
         for frame in self.page.frames:
+            if _in_ad(frame):
+                continue
             try:
                 video = frame.locator("video[controls]").first
                 if await video.count() and await video.is_visible() \
@@ -136,6 +158,16 @@ class GatedPlayer:
             except PlaywrightError:
                 continue
         return None, ""
+
+    async def _describe_frames(self) -> None:
+        for frame in self.page.frames:
+            if _in_ad(frame):
+                continue
+            try:
+                found = await frame.evaluate(_CLICKABLE_JS)
+            except PlaywrightError:
+                continue
+            self.log(f"Elemente în {frame.url}: " + (" | ".join(found) or "niciunul"))
 
     async def press_play(self) -> None:
         """PLAY real; a doua încercare numai dacă primul click n-a pornit nimic (popup)."""
@@ -152,6 +184,7 @@ class GatedPlayer:
                 await asyncio.sleep(0.5)
             if element is None:
                 self.log("PLAY negăsit: niciun control de redare vizibil în pagină sau iframe-uri.")
+                await self._describe_frames()
                 return
             hits = self._hits()
             try:

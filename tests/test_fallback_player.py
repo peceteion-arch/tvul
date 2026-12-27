@@ -13,6 +13,7 @@ from concurrent.futures import Future
 from tvtester.browser import BrowserEngine
 from tvtester.engine import fallback, fallback_player, fallback_probe
 from tvtester.engine.media_probe import MediaProbeResult, ProbeStatus
+from tvtester.engine.verification import VerifiedCandidate
 from tvtester.models import Kind, StreamCandidate
 
 MAIN = """<button id=playerGateBtn title="Deblochează Player">Deblochează Player</button>
@@ -70,6 +71,7 @@ def _run(tmp_path, monkeypatch, first, second):
 
     monkeypatch.setattr(fallback, "FALLBACK_DETECT_S", 3)
     monkeypatch.setattr(fallback_player, "PLAYER_SETTLE_S", 1)
+    monkeypatch.setattr(fallback_probe, "_FULL_FILE_MIN_S", 1)   # fișierul de test are 6 s
     server, hits = _site(tmp_path, first, second)
     events = []
 
@@ -153,3 +155,25 @@ def test_popup_on_first_play_click_is_retried(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "FRAME", popup_first)
     found, left, hits, log = _run(tmp_path, monkeypatch, "good.webm", "bad.webm")
     assert found and hits == ["gate", "play1"] and "încercarea 2" in log
+
+
+def _verified(url, referer="", status=ProbeStatus.VALID, duration=None, detail=""):
+    candidate = StreamCandidate(url, referer, "GET", 206, "video/mp4", "media")
+    return VerifiedCandidate(candidate, MediaProbeResult(
+        status, format_name="mov,mp4", duration=duration, detail=detail))
+
+
+def test_advert_and_short_clip_are_never_good():
+    ad = "https://rr2---sn-x.googlevideo.com/videoplayback?dur=10.069"
+    assert not fallback_probe.is_good(_verified(ad, "https://googleads.g.doubleclick.net/", duration=600))
+    assert not fallback_probe.is_good(_verified("https://cdn.tv/intro.mp4", duration=10.069))
+    assert fallback_probe.is_good(_verified("https://cdn.tv/film.mp4", duration=3600))
+
+
+def test_computer_errors_are_unknown_not_invalid():
+    for detail in ("exit 4294967284: Terminating thread with error: Cannot allocate memory",
+                   "exit 4294967274: Output file is empty, nothing was encoded"):
+        result = _verified("http://h/a", status=ProbeStatus.INVALID, detail=detail).result
+        assert fallback_probe.normalize(result).status is ProbeStatus.UNKNOWN
+    real = _verified("http://h/a", status=ProbeStatus.INVALID, detail="Invalid data found").result
+    assert fallback_probe.normalize(real).status is ProbeStatus.INVALID

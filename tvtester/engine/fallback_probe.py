@@ -7,7 +7,7 @@ import re
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,7 +18,7 @@ from .media_probe import MediaProbeResult, ProbeStatus, probe_candidate
 from .verification import VerificationService, VerifiedCandidate, probe_priority
 
 PAGE = "PAGINĂ"
-PROBE_PARALLEL = 3
+PROBE_PARALLEL = 1             # în paralel, FFmpeg rămânea fără memorie
 CANDIDATE_TIMEOUT_S = 45.0     # FFprobe + FFmpeg pentru un candidat
 MAX_PER_PHASE = 40
 
@@ -28,15 +28,43 @@ _OPAQUE_EXTENSIONS = frozenset({"php", "bin", "asp", "aspx", "htm", "html"})
 _FULL_FILE_MIN_S = 60.0
 
 
+_AD_HOST_RE = re.compile(
+    r"(^|\.)(googlevideo|googlesyndication|doubleclick|googleadservices|googletagmanager|"
+    r"google-analytics|adtrafficquality|imasdk\.googleapis|adnxs|adsystem|rubiconproject|"
+    r"pubmatic|criteo|openx)\.", re.IGNORECASE)
+# Erori ale calculatorului (memorie / proces care nu pornește), nu ale streamului.
+_RESOURCE_RE = re.compile(r"cannot allocate memory|out of memory|exit 3221225794|exit 3221225495|"
+                          r"exit 4294967284", re.IGNORECASE)
+
+
+def is_ad(url: str) -> bool:
+    return bool(_AD_HOST_RE.search(urlsplit(url or "").hostname or ""))
+
+
+def is_ad_candidate(candidate) -> bool:
+    return any(is_ad(u) for u in (candidate.url, candidate.referer, candidate.frame_url))
+
+
+def normalize(result: MediaProbeResult) -> MediaProbeResult:
+    """O decodare întreruptă de calculator sau fără ieșire nu dovedește că streamul e invalid."""
+    if result.status is ProbeStatus.INVALID:
+        if _RESOURCE_RE.search(result.detail):
+            return replace(result, status=ProbeStatus.UNKNOWN, reason="resurse_insuficiente")
+        if "output file is empty" in result.detail.lower():
+            return replace(result, status=ProbeStatus.UNKNOWN, reason="no_decode_output")
+    return result
+
+
 def is_good(verified) -> bool:
     """`VALID` și nu un simplu segment dintr-un stream."""
     result = verified.result
-    if result.status is not ProbeStatus.VALID:
+    if result.status is not ProbeStatus.VALID or is_ad_candidate(verified.candidate):
         return False
     if any(name in result.format_name for name in ("hls", "dash")):
         return True
     if probe_priority(verified.candidate) != 2:
-        return True
+        # Un fișier scurt (reclamă, intro) nu este un canal TV.
+        return result.duration is None or result.duration >= _FULL_FILE_MIN_S
     path = verified.candidate.url.split("?", 1)[0].lower()
     return path.endswith(".mp4") and (result.duration or 0) >= _FULL_FILE_MIN_S
 
@@ -98,10 +126,17 @@ class _BoundedService(VerificationService):
             left = deadline - time.monotonic()
             if left <= 0:
                 raise subprocess.TimeoutExpired(cmd, 0)
+            if "-f" in cmd and cmd[-1] == "-":          # decodarea FFmpeg: un singur fir
+                at = cmd.index("-i")
+                cmd = cmd[:at] + ["-threads", "1"] + cmd[at:]
             return self._run(cmd, min(timeout, left))
 
         try:
-            result = probe_candidate(candidate, runner=run)
+            result = normalize(probe_candidate(candidate, runner=run))
+            if result.reason == "resurse_insuficiente" or "exit 3221225794" in result.detail:
+                time.sleep(2)                           # o singură reîncercare, cu timp nou
+                deadline = time.monotonic() + CANDIDATE_TIMEOUT_S
+                result = normalize(probe_candidate(candidate, runner=run))
         except Exception as exc:  # noqa: BLE001
             result = MediaProbeResult(ProbeStatus.UNKNOWN, reason=f"probe_error {type(exc).__name__}")
         self.times[candidate.url] = (started, _now(), time.monotonic() - clock)
@@ -141,7 +176,8 @@ class CandidateTracker(Capture):
         if request.method in ("HEAD", "OPTIONS"):
             return
         # Și media fără extensie de segment înseamnă că playerul a pornit (nu mai apăs PLAY).
-        if kind == "media" or content_type.startswith(("video/", "audio/")):
+        ad = is_ad(response.url) or is_ad(request.headers.get("referer", ""))
+        if not ad and (kind == "media" or content_type.startswith(("video/", "audio/"))):
             self.hits += 1
         before = len(self._candidates)
         super()._collect_candidate(response, path, content_type)
@@ -169,7 +205,10 @@ class CandidateTracker(Capture):
                 item.also.add(other.phase)
         self.items[key] = item
         self._log(item, "DESCOPERIT")
-        if sum(1 for p, _ in self.items if p == phase) > MAX_PER_PHASE:
+        if is_ad_candidate(candidate):
+            self._finish(item, MediaProbeResult(ProbeStatus.UNKNOWN,
+                                                reason="publicitate: nu este verificat"))
+        elif sum(1 for p, _ in self.items if p == phase) > MAX_PER_PHASE:
             self._finish(item, MediaProbeResult(
                 ProbeStatus.UNKNOWN, reason=f"neprogramat: peste {MAX_PER_PHASE} candidați pe etapă"))
         else:
@@ -205,7 +244,7 @@ class CandidateTracker(Capture):
             r = item.result
             reason = f"{r.reason} {r.detail}".strip() or f"decodat ({r.format_name})"
             if r.status is ProbeStatus.VALID and not is_good(VerifiedCandidate(c, r)):
-                reason += "; segment izolat, nu este returnat ca stream"
+                reason += "; segment sau clip scurt, nu este returnat ca stream"
             lines += [f"VALIDATION ENDED: {item.ended or '-'}", f"DURATION: {item.duration:.1f} s",
                       f"RESULT: {r.status.value}", f"REASON: {reason}"]
         self._emit(Kind.INFO, "\n".join(lines))
@@ -240,7 +279,7 @@ class CandidateTracker(Capture):
             while self._queue and len(self._running) < PROBE_PARALLEL:
                 item = self._queue.pop(0)
                 item.started = _now()
-                item.deadline = now + CANDIDATE_TIMEOUT_S + 10
+                item.deadline = now + 2 * CANDIDATE_TIMEOUT_S + 10   # include reîncercarea
                 item.future = self.service.submit([item.candidate])[item.candidate.url]
                 self._running.append(item)
                 self._log(item, "VERIFICARE PORNITĂ")
