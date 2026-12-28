@@ -1,7 +1,7 @@
 """Playerul cu buton de deblocare și două surse: deblocare, PLAY real, schimbarea sursei.
 
-Se apasă numai controale identificate în DOM: fără click în centrul paginii și fără
-`video.play()`. Un control blocat (overlay, inactiv, ascuns) nu este un defect al
+Se apasă controale identificate în DOM; numai dacă nu există niciunul, se face un
+singur click în centrul iframe-ului playerului. Fără `video.play()`. Un control blocat (overlay, inactiv, ascuns) nu este un defect al
 sursei: pagina rămâne deschisă și se așteaptă intervenția utilizatorului.
 """
 
@@ -74,6 +74,13 @@ _COVER_JS = """e => {
     const own = top.closest('#playerGate, #playerControls');
     return (own ? 'element al playerului: ' : 'overlay extern: ') + top.tagName.toLowerCase()
         + (top.id ? '#' + top.id : '') + (top.classList.length ? '.' + top.classList[0] : '');
+}"""
+
+
+# În interiorul iframe-ului: ce ar primi clickul din centru.
+_INNER_TARGET_JS = """() => {
+    const top = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    return top && (top.tagName === 'IFRAME' ? top : top.closest('a[href]'));
 }"""
 
 
@@ -322,6 +329,73 @@ class GatedPlayer:
                 continue
             self.log(f"Elemente în {frame.url}: " + (" | ".join(found) or "niciunul"))
 
+    # ---------- click unic în centrul iframe-ului ----------
+
+    async def _inner_blocker(self, iframe) -> str:
+        """Reclamă sau link în centrul iframe-ului (și al iframe-urilor din centru)."""
+        element = await iframe.element_handle()
+        while element is not None:
+            frame = await element.content_frame()
+            if frame is None:
+                return "conținutul iframe-ului nu poate fi verificat"
+            if _in_ad(frame):
+                return "în centru este un iframe publicitar"
+            target = (await frame.evaluate_handle(_INNER_TARGET_JS)).as_element()
+            if target is None:
+                return ""
+            if await target.evaluate("e => e.tagName") != "IFRAME":
+                return "în centrul iframe-ului este un link"
+            element = target
+        return ""
+
+    async def _center_of_frame(self) -> tuple[tuple[float, float] | None, str]:
+        """(punctul de click, "") sau (None, de ce nu se apasă)."""
+        iframe = self.page.locator(FRAME)
+        if not await iframe.count():
+            return None, "iframe-ul nu există"
+        if not await iframe.is_visible():
+            return None, "iframe-ul este ascuns"
+        await iframe.scroll_into_view_if_needed(timeout=3000)
+        box = await iframe.bounding_box()
+        if not box or box["width"] < 2 or box["height"] < 2:
+            return None, "iframe-ul nu are dimensiuni valide"
+        cover = await iframe.evaluate(_COVER_JS, timeout=1000)
+        if cover:
+            return None, f"iframe acoperit de {cover}"
+        problem = await self._inner_blocker(iframe)
+        if problem:
+            return None, problem
+        return (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2), ""
+
+    async def _click_frame_center(self, since: int) -> None:
+        """Cel mult UN click real în centrul iframe-ului; nu se repetă."""
+        if self._hits() > since:
+            self.log("Click în centru neexecutat: există deja trafic media "
+                     "(un click ar putea opri redarea).")
+            return
+        try:
+            point, problem = await self._center_of_frame()
+            if point is None:
+                self.log(f"Click în centru neexecutat: {problem}.")
+                return
+            hits = self._hits()
+            await self.page.mouse.click(*point)
+        except PlaywrightError as exc:
+            self.log(f"Click în centru eșuat: {first_line(exc)}")
+            return
+        self.log(f"Click unic în centrul iframe-ului executat "
+                 f"(x={point[0]:.0f}, y={point[1]:.0f}).")
+        loop = asyncio.get_running_loop()
+        end = loop.time() + PLAY_CHECK_S
+        while loop.time() < end:
+            if await self.playing():
+                self.log("Redare confirmată după clickul în centru.")
+                return
+            await asyncio.sleep(0.3)
+        traffic = " A apărut trafic media." if self._hits() > hits else ""
+        self.log("S-a încercat un singur click în centrul iframe-ului; "
+                 f"pornirea redării nu a fost confirmată.{traffic}")
+
     async def press_play(self, since: int) -> str:
         """PLAY real; a doua încercare numai dacă primul click n-a pornit nimic (popup).
 
@@ -344,6 +418,8 @@ class GatedPlayer:
                         self.log("PLAY negăsit: niciun control de redare vizibil "
                                  "în pagină sau iframe-uri.")
                         await self._describe_frames()
+                        if attempt == 1:    # niciun control nu a fost apăsat
+                            await self._click_frame_center(since)
                         return ""
                     await asyncio.sleep(0.5)
                     continue

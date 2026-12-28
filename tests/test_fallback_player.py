@@ -10,6 +10,8 @@ import threading
 import time
 from concurrent.futures import Future
 
+import pytest
+
 from tvtester.browser import BrowserEngine
 from tvtester.engine import fallback, fallback_player, fallback_probe
 from tvtester.engine.media_probe import MediaProbeResult, ProbeStatus
@@ -177,3 +179,94 @@ def test_computer_errors_are_unknown_not_invalid():
         assert fallback_probe.normalize(result).status is ProbeStatus.UNKNOWN
     real = _verified("http://h/a", status=ProbeStatus.INVALID, detail="Invalid data found").result
     assert fallback_probe.normalize(real).status is ProbeStatus.INVALID
+
+
+# ---------- un singur click în centrul iframe-ului ----------
+
+_CENTER_MAIN = """<style>body{{margin:0}} #iframePlayer{{border:0;width:400px;height:300px}}</style>
+<iframe id=iframePlayer src=/player.html style="{style}"></iframe>{extra}"""
+_CENTER_PLAYER = """<style>body{{margin:0}} video{{width:400px;height:300px}}</style>
+<video id=v></video>{extra}
+<script>addEventListener('click',()=>{{fetch('/hit?click');{action}}})</script>"""
+_START = "v.src='/good.webm';v.loop=true;v.play()"
+_OVERLAY = "<div id=offerwall style='position:fixed;inset:0;z-index:9;background:#0008'></div>"
+
+
+def _press_play(tmp_path, monkeypatch, *, action=_START, style="", extra="", inner="",
+                media_hits=None):
+    """Rulează `press_play` pe un iframe real; întoarce (clickuri mouse, cereri /hit, jurnal)."""
+    from playwright.async_api import Mouse, async_playwright
+
+    monkeypatch.setattr(fallback_player, "CONTROL_WAIT_S", 1)
+    monkeypatch.setattr(fallback_player, "PLAY_CHECK_S", 3)
+    server, hits = _site(tmp_path, "good.webm", "good.webm")
+    (tmp_path / "center.html").write_text(
+        _CENTER_MAIN.format(style=style, extra=extra), encoding="utf-8")
+    (tmp_path / "player.html").write_text(
+        _CENTER_PLAYER.format(action=action, extra=inner), encoding="utf-8")
+    clicks, log = [], []
+    real_click = Mouse.click
+
+    async def counted(mouse, x, y, **kwargs):
+        clicks.append((x, y))
+        await real_click(mouse, x, y, **kwargs)
+
+    monkeypatch.setattr(Mouse, "click", counted)
+
+    async def main():
+        async with async_playwright() as p:
+            browser = await _launch(p)
+            page = await browser.new_page()
+            await page.goto(f"http://127.0.0.1:{server.server_port}/center.html")
+            await page.wait_for_load_state("load")
+            player = fallback_player.GatedPlayer(
+                page, lambda kind, message="", data=None: log.append(message),
+                media_hits or (lambda: 0))
+            await player.press_play(0)
+            await asyncio.sleep(0.5)        # eventualele cereri /hit întârziate
+            await browser.close()
+
+    asyncio.run(main())
+    server.shutdown()
+    return clicks, hits, "\n".join(log)
+
+
+def test_single_center_click_starts_the_player(tmp_path, monkeypatch):
+    clicks, hits, log = _press_play(tmp_path, monkeypatch)
+    assert clicks == [(200, 150)] and hits == ["click"]
+    assert "PLAY negăsit" in log and "Click unic în centrul iframe-ului executat" in log
+    assert "Redare confirmată" in log
+
+
+def test_center_click_is_not_repeated_when_nothing_starts(tmp_path, monkeypatch):
+    clicks, hits, log = _press_play(tmp_path, monkeypatch, action="")
+    assert len(clicks) == 1 and hits == ["click"]
+    assert "un singur click" in log and "nu a fost confirmată" in log
+    assert "Redare confirmată" not in log
+
+
+@pytest.mark.parametrize("case, reason", [
+    ({"style": "display:none"}, "iframe-ul este ascuns"),
+    ({"style": "visibility:hidden"}, "iframe-ul este ascuns"),
+    ({"style": "width:0;height:0"}, "Click în centru neexecutat"),
+    ({"extra": _OVERLAY}, "overlay extern: div#offerwall"),
+    ({"inner": "<a href=/ad style='position:fixed;inset:0'>ad</a>"}, "este un link"),
+], ids=["display_none", "invisible", "zero_size", "external_overlay", "ad_link_inside"])
+def test_no_center_click_on_hidden_or_covered_iframe(tmp_path, monkeypatch, case, reason):
+    clicks, hits, log = _press_play(tmp_path, monkeypatch, **case)
+    assert clicks == [] and hits == []
+    assert reason in log
+
+
+def test_no_center_click_when_media_is_already_requested(tmp_path, monkeypatch):
+    clicks, hits, log = _press_play(tmp_path, monkeypatch, media_hits=lambda: 1)
+    assert clicks == [] and hits == [] and "există deja trafic media" in log
+
+
+@pytest.mark.parametrize("onclick", [_START, "this.remove()"], ids=["porneste", "dispare"])
+def test_found_play_button_keeps_existing_behaviour(tmp_path, monkeypatch, onclick):
+    button = (f"<button class=play-button style='position:fixed;top:0;left:0' "
+              f"onclick=\"event.stopPropagation();fetch('/hit?button');{onclick}\">Play</button>")
+    clicks, hits, log = _press_play(tmp_path, monkeypatch, inner=button)
+    assert clicks == [] and hits == ["button"]      # nici după dispariția butonului
+    assert "PLAY apăsat (încercarea 1)" in log and "Click unic" not in log
