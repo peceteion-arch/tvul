@@ -26,6 +26,7 @@ from ...catalog.entries import (
 from ...catalog.m3u_import import import_live_m3u
 from ...catalog.monitor import parse_interval_text
 from ...engine.fallback import FALLBACK_SOURCE_S
+from ...engine.fallback_player import ACCESS_WAIT_S
 from ...export.m3u import build_live_playlist, select_export_items, write_text
 from ...models import Event, Kind
 from ...recheck import CheckItem, CheckResult, RecheckJob, check_stream
@@ -1000,7 +1001,8 @@ class PlaylistTab(BaseTab):
 
         for key, slot in list(run.inflight.items()):
             # Plasă de siguranță: engine-ul are propriul timeout, dar nu ne bazăm doar pe el.
-            limit = slot.sources * FALLBACK_SOURCE_S if slot.sources else settings.refresh_timeout_s
+            limit = (slot.sources * (FALLBACK_SOURCE_S + ACCESS_WAIT_S)
+                     if slot.sources else settings.refresh_timeout_s)
             overdue = now - slot.started > limit + 30
             if slot.future.done() or overdue:
                 if not slot.future.done():

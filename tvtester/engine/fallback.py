@@ -16,18 +16,20 @@ from ..models import Kind, StreamCandidate
 from ..util import first_line, is_http_url, shorten
 from .candidates import mask_url
 from .capture import AntiBotDetected, check_antibot, close_page
-from .fallback_player import GatedPlayer
+from .fallback_player import AccessClock, AccessUnavailable, GatedPlayer
 from .fallback_probe import PAGE, CandidateTracker, is_good  # noqa: F401 - is_good reexportat
 
 FALLBACK_DETECT_S = 20.0    # cât mai ascultăm traficul după pornirea redării
 FALLBACK_PHASE_S = 120.0    # limita de verificare pentru o sursă din player
-FALLBACK_SOURCE_S = 360.0   # limita pentru o pagină (două surse în player)
+FALLBACK_SOURCE_S = 360.0   # limita pentru o pagină, fără așteptarea utilizatorului
+ACCESS_PHASE = "ACCES"      # trafic văzut cât playerul este încă blocat
 
 
 class FallbackStatus:
     PENDING = "PENDING"
     OPENING = "OPENING PAGE"
     WAITING_PLAYER = "WAITING FOR PLAYER"
+    WAITING_USER = "WAITING FOR USER"
     WAITING_PLAYBACK = "WAITING FOR PLAYBACK"
     DETECTING = "DETECTING MEDIA"
     VALIDATING = "VALIDATING"
@@ -38,6 +40,24 @@ class FallbackStatus:
 def is_direct_media_url(url: str) -> bool:
     """Intrare veche: adresă directă de manifest (.m3u8/.mpd), nu pagină web."""
     return bool(MANIFEST_RE.search(url.split("?", 1)[0]))
+
+
+async def _within(coro, limit_s: float, clock: AccessClock):
+    """Ca `wait_for`, dar timpul în care se așteaptă utilizatorul nu consumă limita."""
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    task = asyncio.ensure_future(coro)
+    try:
+        while not task.done():
+            left = limit_s + clock.spent() - (loop.time() - start)
+            if left <= 0:
+                raise asyncio.TimeoutError
+            await asyncio.wait({task}, timeout=min(left, 0.5))
+        return task.result()
+    finally:
+        if not task.done():     # limită depășită sau anulare: tabul se închide curat
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class FallbackMixin:
@@ -65,11 +85,12 @@ class FallbackMixin:
             def report(status: str, detail: str = "", _index: int = index, **extra) -> None:
                 self._fallback_event(key, run_id, _index, status, detail, **extra)
 
+            report.clock = AccessClock()
             self._emit(Kind.STATUS, f"Fallback {index + 1}/{len(sources)}: "
                                     f"{shorten(mask_url(source), 80)}")
             try:
-                found, reason = await asyncio.wait_for(
-                    self._try_fallback_source(source, report), FALLBACK_SOURCE_S)
+                found, reason = await _within(
+                    self._try_fallback_source(source, report), FALLBACK_SOURCE_S, report.clock)
             except asyncio.TimeoutError:
                 found, reason = None, f"timp depășit ({FALLBACK_SOURCE_S:g} s)"
             except AntiBotDetected as exc:
@@ -123,7 +144,8 @@ class FallbackMixin:
                 return None, reason
 
             report(FallbackStatus.WAITING_PLAYER)
-            player = GatedPlayer(page, self._emit, lambda: tracker.hits)
+            player = GatedPlayer(page, self._emit, lambda: tracker.hits,
+                                 clock=getattr(report, "clock", None))
             if await player.has_gate():
                 found, reason = await self._gated_sources(player, tracker, report)
             else:
@@ -151,8 +173,12 @@ class FallbackMixin:
             while not task.done():
                 winner = winner or tracker.step()
                 await asyncio.sleep(0.25)
-            if task.exception() is not None:
-                self._emit(Kind.WARNING, f"{label}: pornirea redării: {first_line(task.exception())}")
+            error = task.exception()
+            if isinstance(error, AccessUnavailable):
+                if winner is None:
+                    raise error     # fără acces nu există rezultat de probă media
+            elif error is not None:
+                self._emit(Kind.WARNING, f"{label}: pornirea redării: {first_line(error)}")
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -171,26 +197,54 @@ class FallbackMixin:
         summaries = []
         for number in (1, 2):
             label = f"SOURCE {number}"
-            if number == 2:
-                tracker.old_frames = {
-                    f.url: "SOURCE 1" for f in player.page.frames[1:] if f.url.startswith("http")
-                }
-            tracker.phase = label
             tracker.accepting = True
+            if number == 1:
+                tracker.phase = label
+            state = {"switched": False, "since": tracker.hits, "play": ""}
 
-            async def start(step=number):
-                problem = await (player.unlock() if step == 1 else player.select_second())
-                if problem:
-                    raise PlaywrightError(problem)
+            def switch(step=number, name=label, state=state):
+                """Chiar înaintea clickului care încarcă sursa: de aici traficul e al ei."""
+                if step == 2 and not state["switched"]:
+                    tracker.old_frames = {
+                        f.url: "SOURCE 1" for f in player.page.frames[1:]
+                        if f.url.startswith("http")
+                    }
+                    state["since"] = tracker.hits
+                state["switched"] = True
+                tracker.phase = name
+
+            def on_wait(reason: str, step=number, name=label):
+                if reason:
+                    report(FallbackStatus.WAITING_USER, reason)
+                    if step == 1 and not state["switched"]:
+                        tracker.phase = ACCESS_PHASE    # nu consumă limita de candidați a sursei
+                else:
+                    tracker.phase = name if step == 1 else tracker.phase
+                    report(FallbackStatus.WAITING_PLAYBACK, name)
+
+            player.on_wait = on_wait
+
+            async def start(step=number, switch=switch, state=state):
+                if step == 1:
+                    await player.unlock(switch)
+                await player.select_source(step - 1, switch)
+                switch()    # utilizatorul a putut selecta sursa singur
                 # Un iframe reîncărcat cu aceeași adresă este deja al sursei noi.
                 for frame in player.page.frames[1:]:
                     tracker.old_frames.pop(frame.url, None)
-                await player.press_play()
+                state["play"] = await player.press_play(state["since"])
 
-            found = await self._play_and_check(start(), tracker, report, label)
+            try:
+                found = await self._play_and_check(start(), tracker, report, label)
+            except AccessUnavailable as exc:
+                summaries.append(f"{label} neverificată, acces indisponibil: {exc}")
+                self._emit(Kind.WARNING, f"[FALLBACK] {summaries[-1]}")
+                break   # fără acces la comenzi nu trecem la sursa următoare
             if found is not None:
                 return found, ""
-            summaries.append(f"{label}: {tracker.summary(label)}")
-            self._emit(Kind.WARNING, f"[FALLBACK] {label} fără stream valid "
-                                     f"({tracker.summary(label)}).")
+            summary = tracker.summary(label)
+            if state["play"]:
+                summary += f" (PLAY inaccesibil, nu e verdict asupra sursei: {state['play']})"
+            summaries.append(f"{label}: {summary}")
+            self._emit(Kind.WARNING, f"[FALLBACK] {label} fără stream valid ({summary}).")
         return None, "; ".join(summaries)
