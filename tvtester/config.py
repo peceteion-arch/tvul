@@ -89,7 +89,7 @@ ANTI_DEVTOOLS_MARKERS = (
 #     deci AdBlock NU rula în versiunea inițială);
 #   * viewport fix 1366x850.
 # Pune USE_EXTENSIONS = True doar dacă vrei AdBlock activ (butonul din UI).
-USE_EXTENSIONS = False
+USE_EXTENSIONS = True
 VIEWPORT: dict[str, int] | None = {"width": 1366, "height": 850}  # None = fereastră liberă
 
 # Erori de rețea fără valoare diagnostică (navigări întrerupte, reclame blocate).
