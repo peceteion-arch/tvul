@@ -33,6 +33,7 @@ class TvtunAdapter(BaseSourceAdapter):
             embed_url=entry.url,
             enabled=entry.enabled,
             recheck_min=entry.recheck_min,
+            source_channel_id=entry.source_channel_id,
         )
 
     def _to_stream_record(self, entry: TvTunEntry) -> StreamRecord:

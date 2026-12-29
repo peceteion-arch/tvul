@@ -118,7 +118,7 @@ class TestPayloadBuilder(unittest.TestCase):
         self.assertEqual(len(payload["channels"]), 1)
         ch = payload["channels"][0]
         self.assertEqual(ch["source_channel_key"], "ch1")
-        self.assertNotIn("source_channel_id", ch)
+        self.assertEqual(ch["source_channel_id"], self.entry.source_channel_id)
         self.assertEqual(ch["streams"][0]["url"], "http://stream")
 
     def test_scan_id_blank_rejected(self):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 from urllib.parse import urlparse
@@ -44,6 +45,38 @@ def _int(value: Any, default: int = 0) -> int:
     return default
 
 
+def new_source_channel_id() -> str:
+    """Identificator persistent de canal (UUID v4), independent de cheia locală `key`."""
+    return str(uuid.uuid4())
+
+
+def _source_channel_id(value: Any) -> str:
+    """Păstrează un UUID v4 valid (forma cu cratime); altfel generează unul nou."""
+    text = _str(value)
+    try:
+        parsed = uuid.UUID(text)
+    except ValueError:
+        return new_source_channel_id()
+    if parsed.version != 4 or str(parsed) != text.lower():
+        return new_source_channel_id()
+    return text
+
+
+def ensure_source_channel_id(entry: Any, raw: dict, used: set[str]) -> bool:
+    """La încărcare: face UUID-ul intrării unic și îl trece în rândul JSON `raw`.
+
+    `used` adună ID-urile deja văzute în fișier (un rând copiat de mână primește altul).
+    True dacă `raw` s-a schimbat, deci fișierul trebuie rescris.
+    """
+    if entry.source_channel_id.lower() in used:
+        entry.source_channel_id = new_source_channel_id()
+    used.add(entry.source_channel_id.lower())
+    if _str(raw.get("source_channel_id")) == entry.source_channel_id:
+        return False
+    raw["source_channel_id"] = entry.source_channel_id
+    return True
+
+
 # Interval de verificare per canal: 0 = cel implicit din setări, -1 = oprit, >0 = minute.
 RECHECK_DEFAULT = 0
 RECHECK_OFF = -1
@@ -71,6 +104,7 @@ class CatalogEntry:
     referer: str = MAIN_URL
     enabled: bool = True     # include în export
     recheck_min: int = RECHECK_DEFAULT  # minute între verificări (0 = implicit, -1 = oprit)
+    source_channel_id: str = field(default_factory=new_source_channel_id)  # nu se schimbă niciodată
 
     @classmethod
     def from_dict(cls, raw: Any) -> "CatalogEntry | None":
@@ -96,6 +130,7 @@ class CatalogEntry:
             referer=_str(raw.get("referer")) or MAIN_URL,
             enabled=raw.get("enabled") is not False,
             recheck_min=_clamp_recheck(_int(raw.get("recheck_min"), RECHECK_DEFAULT)),
+            source_channel_id=_source_channel_id(raw.get("source_channel_id")),
         )
         return entry
 

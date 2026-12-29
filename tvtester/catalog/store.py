@@ -20,6 +20,7 @@ from .entries import (
     ST_UNKNOWN,
     CatalogEntry,
     StreamRecord,
+    ensure_source_channel_id,
 )
 
 FORMAT_VERSION = 1
@@ -83,6 +84,8 @@ class Catalog:
         self.entries = []
         rows = raw.get("entries") if isinstance(raw, dict) else None
         seen: set[str] = set()
+        seen_ids: set[str] = set()
+        migrated = False
 
         for item in rows if isinstance(rows, list) else []:
             entry = CatalogEntry.from_dict(item)
@@ -90,10 +93,15 @@ class Catalog:
                 continue
             entry.key = self._dedupe(entry.key, seen)  # cheile existente rămân neschimbate
             seen.add(entry.key)
+            migrated |= ensure_source_channel_id(entry, item, seen_ids)
             self.entries.append(entry)
 
         if seeded and self.entries:
             self.save()
+        elif migrated and not seeded:
+            # Se rescrie JSON-ul citit, nu `self.entries`: rândurile și câmpurile
+            # necunoscute rămân în fișier.
+            write_json_atomic(self.path, raw)
 
     def save(self) -> None:
         write_json_atomic(

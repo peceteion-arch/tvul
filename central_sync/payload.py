@@ -103,6 +103,8 @@ class PayloadBuilder:
             # Nu este un identificator nativ garantat al sursei si poate fi afectat de deduplicare locala.
             # Identificatorul nativ (ex. ID-ul intern de pe site-ul sursa) nu este inca prezent in modele.
             "source_channel_key": entry.key,
+            # UUID v4 persistent; se trimite în paralel cu cheia, pentru compatibilitate.
+            "source_channel_id": entry.source_channel_id,
             "name": entry.label,
             "tvg_id": entry.tvg_id,
             "tvg_name": entry.tvg_name,

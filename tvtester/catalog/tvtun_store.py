@@ -17,7 +17,8 @@ from urllib.parse import parse_qs, urlparse
 
 from ..config import DATA_DIR
 from ..util import now_iso
-from .entries import (RECHECK_DEFAULT, ST_OK, ST_UNKNOWN, STREAM_STATUSES, _clamp_recheck, _int, _str)
+from .entries import (RECHECK_DEFAULT, ST_OK, ST_UNKNOWN, STREAM_STATUSES, _clamp_recheck, _int,
+                      _source_channel_id, _str, ensure_source_channel_id, new_source_channel_id)
 from .store import FORMAT_VERSION, read_json, write_json_atomic
 
 TVTUN_FILE = DATA_DIR / "tvtun.json"
@@ -128,6 +129,7 @@ class TvTunEntry:
     attempts: int = 0
     giveups: int = 0
     errors: int = 0
+    source_channel_id: str = field(default_factory=new_source_channel_id)  # nu se schimbă niciodată
 
     # --- compatibilitate cu `Monitor` (care așteaptă o «intrare») ---
 
@@ -253,6 +255,7 @@ class TvTunEntry:
             attempts=max(0, _int(raw.get("attempts"))),
             giveups=max(0, _int(raw.get("giveups"))),
             errors=max(0, _int(raw.get("errors"))),
+            source_channel_id=_source_channel_id(raw.get("source_channel_id")),
         )
         raw_items = raw.get("items")
         for item in raw_items if isinstance(raw_items, list) else []:
@@ -275,13 +278,18 @@ class TvTunStore:
         rows = raw.get("channels") if isinstance(raw, dict) else None
         self.entries = []
         seen: set[str] = set()
+        seen_ids: set[str] = set()
+        migrated = False
         for item in rows if isinstance(rows, list) else []:
             entry = TvTunEntry.from_dict(item)
             if entry is None:
                 continue
             entry.key = self._dedupe(entry.key, seen)
             seen.add(entry.key)
+            migrated |= ensure_source_channel_id(entry, item, seen_ids)
             self.entries.append(entry)
+        if migrated:
+            write_json_atomic(self.path, raw)
 
     def save(self) -> None:
         write_json_atomic(self.path, {"version": FORMAT_VERSION,
