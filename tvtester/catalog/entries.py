@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any
@@ -159,6 +160,38 @@ class CatalogEntry:
         return "" if self.epg_mode == EPG_NONE else self.tvg_id
 
 
+def _workflow_version(value: Any) -> int | None:
+    version = _int(value)
+    return version if version > 0 else None
+
+
+@dataclass
+class FallbackSource:
+    """O sursă fallback: pagina web și, opțional, workflow-ul înregistrat pentru ea."""
+
+    url: str
+    id: str = field(default_factory=new_source_channel_id)  # UUID v4, nu se schimbă niciodată
+    workflow: dict[str, Any] | None = None  # conținut opac în această etapă
+    workflow_version: int | None = None     # are sens doar împreună cu `workflow`
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "FallbackSource | None":
+        """Acceptă și formatul vechi (doar URL-ul). None dacă nu are URL."""
+        if isinstance(raw, str):
+            raw = {"url": raw}
+        if not isinstance(raw, dict) or not _str(raw.get("url")):
+            return None
+        workflow = raw.get("workflow")
+        if not isinstance(workflow, dict):
+            workflow = None
+        return cls(
+            url=_str(raw.get("url")),
+            id=_source_channel_id(raw.get("id")),
+            workflow=copy.deepcopy(workflow),
+            workflow_version=None if workflow is None else _workflow_version(raw.get("workflow_version")),
+        )
+
+
 @dataclass
 class StreamRecord:
     """Ultimul stream cunoscut pentru un canal și rezultatul ultimei verificări."""
@@ -176,7 +209,7 @@ class StreamRecord:
     attempts: int = 0     # reîmprospătări încercate în avaria curentă
     giveups: int = 0      # de câte ori s-a renunțat la rând (crește pauza dintre reîncercări)
     errors: int = 0       # erori de rețea consecutive (nu pornesc reîmprospătare)
-    fallback_urls: list[str] = field(default_factory=list)  # surse fallback suplimentare
+    fallback_sources: list[FallbackSource] = field(default_factory=list)  # în ordinea testării
 
     _INT_FIELDS = ("attempts", "giveups", "errors")
 
@@ -188,20 +221,37 @@ class StreamRecord:
         names = {f.name for f in fields(cls)}
         data: dict[str, Any] = {}
         for key, value in raw.items():
-            if key not in names:
+            if key not in names or key == "fallback_sources":
                 continue
             data[key] = max(0, _int(value)) if key in cls._INT_FIELDS else _str(value)
         data["status"] = status if status in STREAM_STATUSES else ST_UNKNOWN
-        # Fallback URLs: listă de stringuri, tolerantă la JSON vechi fără câmp
-        raw_fallbacks = raw.get("fallback_urls", [])
-        if isinstance(raw_fallbacks, list):
-            data["fallback_urls"] = [
-                u.strip() for u in raw_fallbacks
-                if isinstance(u, str) and u.strip()
-            ]
-        else:
-            data["fallback_urls"] = []
+        # Formatul vechi (`fallback_urls`) se citește doar dacă lipsește lista structurată.
+        rows = raw.get("fallback_sources")
+        if not isinstance(rows, list):
+            rows = raw.get("fallback_urls")
+        parsed = (FallbackSource.from_dict(r) for r in (rows if isinstance(rows, list) else []))
+        data["fallback_sources"] = [source for source in parsed if source is not None]
         return cls(**data)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @property
+    def fallback_urls(self) -> list[str]:
+        """Doar citire (o copie): sursele se modifică prin `fallback_sources`."""
+        return [source.url for source in self.fallback_sources]
+
+
+_stream_record_init = StreamRecord.__init__
+
+
+def _init_stream_record(self, *args: Any, fallback_urls: list[str] | None = None, **kwargs: Any) -> None:
+    """Păstrează `StreamRecord(..., fallback_urls=[...])`: fiecare URL devine o sursă nouă."""
+    if fallback_urls is not None:
+        if "fallback_sources" in kwargs:
+            raise TypeError("fallback_urls și fallback_sources nu se pot da împreună")
+        kwargs["fallback_sources"] = [FallbackSource(url=url) for url in fallback_urls]
+    _stream_record_init(self, *args, **kwargs)
+
+
+StreamRecord.__init__ = _init_stream_record

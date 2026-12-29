@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 
-from ..catalog.entries import ST_OK
+from ..catalog.entries import ST_OK, FallbackSource
 from ..engine.candidates import mask_url
 from ..models import Kind
 from ..util import is_http_url
@@ -61,13 +62,18 @@ class FallbackDialog:
 
     def sources(self) -> list[str]:
         record = self.app.streams.get(self.key)
-        return list(record.fallback_urls) if record else []
+        return record.fallback_urls if record else []
 
-    def _save(self, urls: list[str], select: int | None = None) -> None:
+    def _records(self) -> list[FallbackSource]:
+        """Copie de lucru a surselor, cu ID și workflow."""
+        record = self.app.streams.get(self.key)
+        return copy.deepcopy(record.fallback_sources) if record else []
+
+    def _save(self, items: list[FallbackSource], select: int | None = None) -> None:
         record = self.app.streams.get(self.key)
         if record is None:
             return
-        record.fallback_urls = urls
+        record.fallback_sources = items
         self.results.clear()  # rezultatele vechi nu mai corespund listei
         self.app.save_streams()
         self.tab._update_row(self.key)
@@ -112,34 +118,34 @@ class FallbackDialog:
             return
         url = self._ask()
         if url:
-            urls = self.sources() + [url]
-            self._save(urls, len(urls) - 1)
+            items = self._records() + [FallbackSource(url=url)]
+            self._save(items, len(items) - 1)
 
     def edit(self) -> None:
         index = self._index()
         if index is None or self._busy():
             return
-        urls = self.sources()
-        url = self._ask(urls[index], skip=index)
+        items = self._records()
+        url = self._ask(items[index].url, skip=index)
         if url:
-            urls[index] = url
-            self._save(urls, index)
+            items[index].url = url  # ID-ul și workflow-ul rămân
+            self._save(items, index)
 
     def remove(self) -> None:
         index = self._index()
         if index is None or self._busy():
             return
-        urls = self.sources()
-        del urls[index]
-        self._save(urls)
+        items = self._records()
+        del items[index]
+        self._save(items)
 
     def move(self, step: int) -> None:
         index = self._index()
-        urls = self.sources()
-        if index is None or self._busy() or not 0 <= index + step < len(urls):
+        items = self._records()
+        if index is None or self._busy() or not 0 <= index + step < len(items):
             return
-        urls[index], urls[index + step] = urls[index + step], urls[index]
-        self._save(urls, index + step)
+        items[index], items[index + step] = items[index + step], items[index]
+        self._save(items, index + step)
 
     def test(self) -> None:
         urls = self.sources()

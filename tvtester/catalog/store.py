@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from .entries import (
     CatalogEntry,
     StreamRecord,
     ensure_source_channel_id,
+    new_source_channel_id,
 )
 
 FORMAT_VERSION = 1
@@ -178,6 +180,28 @@ class Catalog:
         entry.tvg_id = "" if mode == EPG_NONE else tvg_id
 
 
+def _migrate_fallbacks(record: StreamRecord, raw: dict, used: set[str]) -> bool:
+    """La încărcare: face ID-urile surselor unice și le trece în rândul JSON `raw`.
+
+    True dacă `raw` s-a schimbat (format vechi sau ID nou), deci fișierul trebuie rescris.
+    """
+    for source in record.fallback_sources:
+        if source.id.lower() in used:
+            source.id = new_source_channel_id()
+        used.add(source.id.lower())
+
+    stored = raw.get("fallback_sources")
+    stored_ids = [r.get("id") if isinstance(r, dict) else None
+                  for r in (stored if isinstance(stored, list) else [])]
+    if "fallback_urls" not in raw and stored_ids == [s.id for s in record.fallback_sources]:
+        return False
+    if "fallback_urls" not in raw and not record.fallback_sources:
+        return False  # nimic de migrat; rândurile invalide rămân până la prima salvare
+    raw.pop("fallback_urls", None)
+    raw["fallback_sources"] = record.to_dict()["fallback_sources"]
+    return True
+
+
 class StreamStore:
     """Streamurile găsite, cu starea ultimei verificări (streams.json)."""
 
@@ -197,14 +221,24 @@ class StreamStore:
         self.records = {}
         rows = raw.get("streams") if isinstance(raw, dict) else None
 
+        used_ids: set[str] = set()
+        migrated = False
+
         if isinstance(rows, dict):
             for key, item in rows.items():
                 record = StreamRecord.from_dict(item)
                 if record is not None and isinstance(key, str):
                     self.records[key] = record
+                    migrated |= _migrate_fallbacks(record, item, used_ids)
 
         if seeded and self.records:
             self.save()
+        elif migrated and not seeded:
+            # ID-urile noi trebuie scrise imediat, altfel s-ar schimba la următoarea pornire.
+            # Originalul se păstrează; se rescrie JSON-ul citit, nu `self.records`.
+            backup = self.path.with_name(f"{self.path.name}.pre-fallback-{int(time.time())}")
+            shutil.copy2(self.path, backup)
+            write_json_atomic(self.path, raw)
 
     def save(self) -> None:
         write_json_atomic(
@@ -243,7 +277,7 @@ class StreamStore:
             fresh.refresh_due = current.refresh_due
             fresh.attempts = current.attempts
             fresh.giveups = current.giveups
-            fresh.fallback_urls = list(current.fallback_urls)
+            fresh.fallback_sources = copy.deepcopy(current.fallback_sources)
             fresh.errors = current.errors
         self.records[key] = fresh
         return True
