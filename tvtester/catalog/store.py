@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import os
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -215,22 +217,47 @@ class StreamStore:
         self._backup_pending = False  # fișier în format vechi, încă fără backup
 
     def _backup_original(self) -> None:
-        """Copiază fișierul dinaintea migrării. OSError dacă nu reușește."""
-        backup = self.path.with_name(f"{self.path.name}.pre-fallback-{int(time.time())}")
-        existed = backup.exists()
+        """Copiază fișierul dinaintea migrării, fără să suprascrie alt backup.
+
+        Copierea se face într-un fișier temporar; numele de backup apare doar după ce
+        ea a reușit. OSError dacă nu reușește.
+        """
+        name = f"{self.path.name}.pre-fallback-{int(time.time())}"
+        temp: Path | None = None
         try:
-            shutil.copy2(self.path, backup)
+            handle, temp_name = tempfile.mkstemp(
+                prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent)
+            os.close(handle)
+            temp = Path(temp_name)
+            shutil.copy2(self.path, temp)
+            self._publish_backup(temp, name)
         except OSError as exc:
-            if not existed:
-                try:
-                    backup.unlink(missing_ok=True)  # o copie parțială nu e un backup
-                except OSError:
-                    pass
             raise OSError(
-                f"backupul {backup.name} nu a putut fi creat ({exc}); "
+                f"backupul {name} nu a putut fi creat ({exc}); "
                 f"{self.path.name} rămâne nemodificat"
             ) from exc
+        finally:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)  # după publicare nu mai există
+                except OSError:
+                    pass
         self._backup_pending = False
+
+    def _publish_backup(self, temp: Path, name: str) -> None:
+        """Mută copia completă sub primul nume liber: `name`, `name-1`, `name-2`…"""
+        for number in itertools.count():
+            backup = self.path.with_name(f"{name}-{number}" if number else name)
+            try:
+                backup.touch(exist_ok=False)  # rezervă numele; nu atinge un fișier existent
+            except FileExistsError:
+                continue
+            try:
+                os.replace(temp, backup)
+            except OSError:
+                backup.unlink(missing_ok=True)  # rezervarea goală nu e un backup
+                raise
+            return
 
     def load(self) -> None:
         raw = read_json(self.path)

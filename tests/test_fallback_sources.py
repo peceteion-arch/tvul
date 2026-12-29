@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tvtester.catalog import store as catalog_store
 from tvtester.catalog.entries import FallbackSource, StreamRecord
 from tvtester.catalog.store import StreamStore
 from tvtester.ui.fallback_dialog import FallbackDialog
@@ -179,6 +180,7 @@ def test_backup_failure_keeps_original_and_loads_data(tmp_path, monkeypatch, cap
     original = path.read_bytes()
 
     def fail(src, dst):
+        assert dst != path
         dst.write_bytes(b"partial")
         raise OSError("disc plin")
 
@@ -200,3 +202,49 @@ def test_backup_failure_keeps_original_and_loads_data(tmp_path, monkeypatch, cap
     backup, = tmp_path.glob("streams.json.pre-fallback-*")
     assert backup.read_bytes() == original
     assert _ids(_load(path).records["a"]) == _ids(store.records["a"])
+
+
+def _colliding_backup(tmp_path, monkeypatch):
+    """streams.json vechi plus un backup care ocupă deja numele din aceeași secundă."""
+    monkeypatch.setattr(catalog_store.time, "time", lambda: 1000.0)
+    path = tmp_path / "streams.json"
+    _write(path, {"a": {"url": "u", "fallback_urls": URLS}})
+    older = tmp_path / "streams.json.pre-fallback-1000"
+    older.write_bytes(b"backup vechi")
+    return path, older
+
+
+def test_backup_name_collision_keeps_older_backups(tmp_path, monkeypatch):
+    path, older = _colliding_backup(tmp_path, monkeypatch)
+    second = tmp_path / "streams.json.pre-fallback-1000-1"
+    second.write_bytes(b"alt backup")
+    original = path.read_bytes()
+
+    _load(path)
+
+    assert older.read_bytes() == b"backup vechi" and second.read_bytes() == b"alt backup"
+    assert (tmp_path / "streams.json.pre-fallback-1000-2").read_bytes() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "streams.json", older.name, second.name, "streams.json.pre-fallback-1000-2"]
+
+
+@pytest.mark.parametrize("target", ["copy2", "replace"])
+def test_backup_failure_with_collision_leaves_no_new_file(tmp_path, monkeypatch, target):
+    path, older = _colliding_backup(tmp_path, monkeypatch)
+    original = path.read_bytes()
+
+    def fail(src, dst):
+        if target == "copy2":
+            dst.write_bytes(b"partial")
+        raise OSError("disc plin")
+
+    monkeypatch.setattr(catalog_store.shutil if target == "copy2" else catalog_store.os,
+                        target, fail)
+    store = _load(path)
+
+    assert store.records["a"].fallback_urls == URLS
+    assert path.read_bytes() == original and older.read_bytes() == b"backup vechi"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["streams.json", older.name]
+    with pytest.raises(OSError, match="nemodificat"):
+        store.save()
+    assert path.read_bytes() == original
