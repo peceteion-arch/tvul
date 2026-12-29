@@ -13,6 +13,7 @@ import queue
 
 from .engine import AntiDevtoolsMixin, BrowserCore, PlayerMixin, SnifferMixin
 from .engine.fallback import FallbackMixin
+from .engine.recorder import RecorderMixin
 from .models import Event
 from .sources import CanaleTvMixin, TvTunMixin
 
@@ -20,6 +21,7 @@ SOURCE_MIXINS = (CanaleTvMixin, TvTunMixin)
 
 
 class BrowserEngine(
+    RecorderMixin,  # primul: refuză operațiile automate cât timp se înregistrează
     CanaleTvMixin,
     TvTunMixin,
     FallbackMixin,

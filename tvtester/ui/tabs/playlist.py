@@ -840,6 +840,10 @@ class PlaylistTab(BaseTab):
             if self.fallback_dialog is not None:
                 self.fallback_dialog.on_event(event.data)
             return False  # rămâne și în log
+        if event.kind == Kind.RECORDER:
+            if self.fallback_dialog is not None:
+                self.fallback_dialog.on_recorder_event(event.data)
+            return False  # rămâne și în log
         if event.kind == Kind.RECHECK_PROGRESS:
             key, result, done, total = event.data
             self._on_check_result(key, result, done, total)

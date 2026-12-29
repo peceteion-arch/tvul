@@ -27,6 +27,7 @@ from .entries import (
     ensure_source_channel_id,
     new_source_channel_id,
 )
+from .workflow import validate_workflow
 
 FORMAT_VERSION = 1
 
@@ -349,6 +350,18 @@ class StreamStore:
         record.last_check = stamp
         if status == ST_OK:
             record.last_ok = stamp
+
+    def set_workflow(self, key: str, source_id: str, workflow: dict) -> bool:
+        """Atașează un workflow complet sursei cu ID-ul dat. Celelalte rămân neatinse."""
+        record = self.records.get(key)
+        if record is None or validate_workflow(workflow):
+            return False
+        for source in record.fallback_sources:
+            if source.id == source_id:
+                source.workflow = copy.deepcopy(workflow)
+                source.workflow_version = (source.workflow_version or 0) + 1
+                return True
+        return False
 
     def drop(self, key: str) -> None:
         self.records.pop(key, None)

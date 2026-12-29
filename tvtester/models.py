@@ -25,6 +25,7 @@ class Kind:
     CANDIDATE_CAPTURE_STARTED = "CANDIDATE_CAPTURE_STARTED"  # rezultatele vechi expiră
     CANDIDATE_RESULT = "CANDIDATE_RESULT"  # rezultatul verificării unui candidat
     FALLBACK = "FALLBACK"  # starea unei surse fallback
+    RECORDER = "RECORDER"  # starea înregistrării unui workflow
     READY = "READY"
     STOPPED = "STOPPED"
     CHANNELS = "CHANNELS"
