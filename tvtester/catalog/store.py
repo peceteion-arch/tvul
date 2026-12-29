@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,6 +27,8 @@ from .entries import (
 )
 
 FORMAT_VERSION = 1
+
+log = logging.getLogger(__name__)
 
 
 def read_json(path: Path) -> Any | None:
@@ -209,6 +212,25 @@ class StreamStore:
         self.path = path
         self.seed_path = seed_path or (PACKAGE_DATA_DIR / "streams.seed.json")
         self.records: dict[str, StreamRecord] = {}
+        self._backup_pending = False  # fișier în format vechi, încă fără backup
+
+    def _backup_original(self) -> None:
+        """Copiază fișierul dinaintea migrării. OSError dacă nu reușește."""
+        backup = self.path.with_name(f"{self.path.name}.pre-fallback-{int(time.time())}")
+        existed = backup.exists()
+        try:
+            shutil.copy2(self.path, backup)
+        except OSError as exc:
+            if not existed:
+                try:
+                    backup.unlink(missing_ok=True)  # o copie parțială nu e un backup
+                except OSError:
+                    pass
+            raise OSError(
+                f"backupul {backup.name} nu a putut fi creat ({exc}); "
+                f"{self.path.name} rămâne nemodificat"
+            ) from exc
+        self._backup_pending = False
 
     def load(self) -> None:
         raw = read_json(self.path)
@@ -223,6 +245,7 @@ class StreamStore:
 
         used_ids: set[str] = set()
         migrated = False
+        self._backup_pending = False
 
         if isinstance(rows, dict):
             for key, item in rows.items():
@@ -236,11 +259,18 @@ class StreamStore:
         elif migrated and not seeded:
             # ID-urile noi trebuie scrise imediat, altfel s-ar schimba la următoarea pornire.
             # Originalul se păstrează; se rescrie JSON-ul citit, nu `self.records`.
-            backup = self.path.with_name(f"{self.path.name}.pre-fallback-{int(time.time())}")
-            shutil.copy2(self.path, backup)
+            self._backup_pending = True
+            try:
+                self._backup_original()
+            except OSError as exc:
+                log.warning("Migrarea surselor fallback a fost amânată: %s. "
+                            "Sursele sunt încărcate doar în memorie.", exc)
+                return
             write_json_atomic(self.path, raw)
 
     def save(self) -> None:
+        if self._backup_pending:
+            self._backup_original()  # fără backup nu se suprascrie originalul
         write_json_atomic(
             self.path,
             {

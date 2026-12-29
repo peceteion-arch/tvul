@@ -1,6 +1,7 @@
 """Modelul structurat al surselor fallback și persistența lui în streams.json."""
 
 import json
+import shutil
 import uuid
 from types import SimpleNamespace
 
@@ -170,3 +171,32 @@ def test_structured_list_wins_over_leftover_old_field():
     record = StreamRecord.from_dict(
         {"url": "u", "fallback_urls": ["http://vechi/"], "fallback_sources": [{"url": "http://nou/"}]})
     assert record.fallback_urls == ["http://nou/"]
+
+
+def test_backup_failure_keeps_original_and_loads_data(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "streams.json"
+    _write(path, {"a": {"url": "http://a/x.m3u8", "fallback_urls": URLS}})
+    original = path.read_bytes()
+
+    def fail(src, dst):
+        dst.write_bytes(b"partial")
+        raise OSError("disc plin")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copy2", fail)
+        store = _load(path)  # nu ridică
+
+        assert store.records["a"].url == "http://a/x.m3u8"
+        assert store.records["a"].fallback_urls == URLS
+        assert path.read_bytes() == original
+        assert "disc plin" in caplog.text and "nemodificat" in caplog.text
+
+        with pytest.raises(OSError, match="nemodificat"):
+            store.save()  # nici o salvare ulterioară nu suprascrie fără backup
+        assert path.read_bytes() == original
+        assert list(tmp_path.iterdir()) == [path]
+
+    store.save()  # copierea reușește din nou: întâi backup, apoi format nou
+    backup, = tmp_path.glob("streams.json.pre-fallback-*")
+    assert backup.read_bytes() == original
+    assert _ids(_load(path).records["a"]) == _ids(store.records["a"])
