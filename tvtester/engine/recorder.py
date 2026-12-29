@@ -26,6 +26,9 @@ from .recorder_js import JS_DESCRIBE_ELEMENT, JS_INSTALL, JS_UNINSTALL
 _SECRET_WORDS = ("token", "auth", "sig", "key", "pass", "pwd", "sess", "jwt", "code", "secret",
                  "hdnts", "policy", "credential", "email", "user")
 _DRAIN_S = 3.0
+# Cât timp după un click (sau după încărcarea frame-ului părinte provocată de el)
+# mai considerăm că navigarea unui iframe este urmarea acelui click.
+_CORRELATE_S = 30.0
 
 
 def sanitize_url(url: str) -> str:
@@ -68,6 +71,8 @@ class Recording:
         self._tasks: set[asyncio.Task] = set()
         self._frames: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # frame -> lanț
         self._last_click = 0
+        self._last_click_at = 0.0
+        self._caused: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # frame -> (click, când)
         self._loading = True             # navigarea inițială nu este o acțiune
         self._handlers: list[tuple[str, object]] = []
 
@@ -154,6 +159,7 @@ class Recording:
         })
         if action is not None:
             self._last_click = action["seq"]
+            self._last_click_at = time.monotonic()
             action["frame"]["chain"] = self._frames.get(frame)
             self._spawn(self._fill_chain(action, frame))
             self._on_action(self)
@@ -167,8 +173,8 @@ class Recording:
         main = frame == self.page.main_frame
         if self._loading:
             return
-        if not main and not self._last_click:
-            return                        # iframe-urile care se încarcă singure la deschidere
+        if not self._follows_click(frame) and not main:
+            return                        # iframe încărcat singur: la deschidere sau mult mai târziu
         url = sanitize_url(frame.url)
         kind = "navigate" if main else "frame_navigate"
         if self.actions and self.actions[-1]["type"] == kind \
@@ -179,6 +185,22 @@ class Recording:
                                "after_seq": self._last_click})
         if action is not None:
             self._spawn(self._fill_chain(action, frame))
+
+    def _follows_click(self, frame) -> bool:
+        """Corelează navigarea cu ultimul click: direct în timp, sau printr-un frame părinte
+        a cărui navigare a fost deja corelată (player încărcat în trepte)."""
+        if not self._last_click:
+            return False
+        now = time.monotonic()
+        follows = now - self._last_click_at <= _CORRELATE_S
+        parent = frame.parent_frame
+        while parent is not None and not follows:
+            click, when = self._caused.get(parent, (0, 0.0))
+            follows = click == self._last_click and now - when <= _CORRELATE_S
+            parent = parent.parent_frame
+        if follows:
+            self._caused[frame] = (self._last_click, now)
+        return follows
 
     def _on_popup(self, _page) -> None:
         for action in reversed(self.actions):
@@ -282,25 +304,42 @@ class RecorderMixin:
             return reject("Chrome nu rulează")
 
         recording = self._recording = Recording(session, url, self._on_recorded_action)
+
+        def current() -> bool:           # False: anulată / abandonată între două așteptări
+            return self._recording is recording
+
         try:
             await self._stop_embed_capture()     # o singură captură pe pagina principală
+            if not current():
+                return False
             self._embed_url = ""
             self._reset_session("recorder")      # traficul nu e atribuit tabului Embed
             page = await self._ensure_page()
+            if not current():
+                return False
             binding = await self._recorder_binding(page)
+            if not current():
+                return False
+            recording.page = page                # ca `_end_recording` să poată curăța
             page.on("close", self._on_recorded_page_closed)
             await recording.attach(page, binding)
+            if not current():
+                return False
             await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            if not current():
+                return False
             await page.bring_to_front()
-        except PlaywrightError as exc:
+            if not current():
+                return False
+            recording.loaded()
+        except Exception as exc:  # noqa: BLE001 - orice eșec lasă recorderul curat
+            if not current():                    # anulată: eroarea nu mai interesează
+                return False
             await self._end_recording(recording)
             return reject(first_line(exc))
         except asyncio.CancelledError:
             await self._end_recording(recording)
             raise
-        if self._recording is not recording:      # anulată cât se încărca pagina
-            return False
-        recording.loaded()
         self._recorder_event(session, "recording",
                              "înregistrez. Folosește pagina din Chrome, apoi «Oprește și salvează».")
         return True
@@ -308,25 +347,34 @@ class RecorderMixin:
     async def _recorder_binding(self, page) -> str:
         """Binding + script de inițializare, o singură dată pe pagină (nu pot fi retrase)."""
         bindings = self.__dict__.setdefault("_recorder_bindings", weakref.WeakKeyDictionary())
-        if page not in bindings:
-            name = "__tvt" + secrets.token_hex(6)
+        locks = self.__dict__.setdefault("_recorder_locks", weakref.WeakKeyDictionary())
+        # O pornire anulată poate fi încă în mijlocul instalării: nu instalăm al doilea binding.
+        async with locks.setdefault(page, asyncio.Lock()):
+            if page not in bindings:
+                name = "__tvt" + secrets.token_hex(6)
 
-            def receive(source, data):
-                recording = self._recording
-                if recording is None or recording.page is not source["page"]:
-                    return False
-                return recording.on_binding(source["frame"], data)
+                def receive(source, data):
+                    recording = self._recording
+                    if recording is None or recording.page is not source["page"]:
+                        return False
+                    return recording.on_binding(source["frame"], data)
 
-            await page.expose_binding(name, receive)
-            await page.add_init_script(f"{JS_INSTALL}({json.dumps(name)})")
-            bindings[page] = name
-        return bindings[page]
+                await page.expose_binding(name, receive)
+                await page.add_init_script(f"{JS_INSTALL}({json.dumps(name)})")
+                bindings[page] = name
+            return bindings[page]
 
     async def _stop_recording(self, session: int) -> dict | None:
         recording = self._recording
         if recording is None or recording.session != session:
             return None
-        workflow, reason = await recording.finish()
+        try:
+            workflow, reason = await recording.finish()
+        except Exception as exc:  # noqa: BLE001 - finalizarea nu are voie să blocheze recorderul
+            workflow, reason = None, first_line(exc)
+        except asyncio.CancelledError:
+            await self._end_recording(recording)
+            raise
         if self._recording is not recording:      # anulată între timp
             return None
         await self._end_recording(recording)
@@ -348,13 +396,20 @@ class RecorderMixin:
         recording.active = False
         if self._recording is recording:
             self._recording = None
+            try:                      # traficul strâns în timpul înregistrării nu se moștenește
+                self._reset_session()
+            except Exception as exc:  # noqa: BLE001
+                self._emit(Kind.WARNING, f"Recorder: resetare incompletă: {first_line(exc)}")
         page = recording.page
         if page is not None:
             try:
                 page.remove_listener("close", self._on_recorded_page_closed)
             except Exception:  # noqa: BLE001
                 pass
-        await recording.detach()
+        try:
+            await recording.detach()
+        except Exception as exc:  # noqa: BLE001 - evenimentul terminal trebuie să ajungă la UI
+            self._emit(Kind.WARNING, f"Recorder: curățare incompletă: {first_line(exc)}")
 
     async def _abort_recording(self, reason: str) -> None:
         recording = self._recording

@@ -42,6 +42,11 @@ document.body.addEventListener('pointerdown', e => e.stopPropagation());</script
     "/outer": '<p>cadru</p><iframe name="inner" src="/inner" width="300" height="100"></iframe>',
     "/inner": '<button aria-label="Play">▶</button>',
     "/next": "<button>Final</button>",
+    "/lazy": """<button onclick="setTimeout(() => add('/inner'), 700)">Sursa</button>
+<script>function add(src) {{ const f = document.createElement('iframe'); f.src = '{other}' + src;
+document.body.appendChild(f); }}</script>""",
+    "/channel": "<p>player</p><script>fetch('/live.m3u8')</script>",
+    "/live.m3u8": "#EXTM3U",
 }
 
 
@@ -55,7 +60,8 @@ class Handler(BaseHTTPRequestHandler):
         body = PAGES.get(self.path.split("?")[0], "").format(
             other=other, secret=SECRET, token=TOKEN).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        kind = "application/vnd.apple.mpegurl" if ".m3u8" in self.path else "text/html; charset=utf-8"
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -287,3 +293,43 @@ def test_stopping_chrome_cleans_up(engine, site):
     assert "Chrome" in recorder_state(engine, "failed")["reason"]
     engine._thread.join(20)
     assert engine._recording is None and not engine.is_alive()
+
+
+def test_delayed_player_is_recorded_and_a_late_unrelated_iframe_is_not(engine, site, monkeypatch):
+    from tvtester.engine import recorder
+
+    monkeypatch.setattr(recorder, "_CORRELATE_S", 2.0)
+    assert engine.start_recording(1, site + "/lazy").result(timeout=40)
+    on_page(engine, lambda p: p.locator("button").click())
+    on_page(engine, lambda p: p.wait_for_timeout(2500))
+    on_page(engine, lambda p: p.evaluate("add('/next')"))        # fără legătură cu clickul
+    on_page(engine, lambda p: p.wait_for_timeout(500))
+    workflow = engine.stop_recording(1).result(timeout=20)
+    urls = [a["frame"]["url"] for a in workflow["actions"] if a["type"] == "frame_navigate"]
+    assert len(urls) == 1 and urls[0].endswith("/inner")
+
+
+@pytest.mark.parametrize("ending", ["stop", "cancel", "fail", "close"])
+def test_normal_capture_works_after_the_recorder_ends(engine, site, ending):
+    if ending == "fail":
+        assert engine.start_recording(1, "http://127.0.0.1:1/").result(timeout=40) is False
+    else:
+        start(engine, site)
+        on_page(engine, lambda p: p.locator("#start").click())
+    if ending == "stop":
+        assert engine.stop_recording(1).result(timeout=20)
+    elif ending == "cancel":
+        engine.cancel_recording(1).result(timeout=20)
+    elif ending == "close":
+        async def close():
+            await engine._page.close()
+
+        engine.submit(close()).result(timeout=20)
+        recorder_state(engine, "failed")
+    assert engine._recording is None
+
+    engine.open_page(site + "/next").result(timeout=40)
+    engine.open_channel(site + "/channel").result(timeout=90)
+    event = wait_event(engine, lambda e: e.kind == Kind.STREAM)
+    assert event.data["activity"] == "embed" and event.data["url"].endswith("/live.m3u8")
+    assert engine._embed_capture is not None and len(engine._context.pages) == 1

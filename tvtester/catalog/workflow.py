@@ -9,24 +9,43 @@ MAX_ACTIONS = 500
 
 
 def validate_workflow(workflow: Any) -> str:
-    """"" dacă workflow-ul e complet și poate fi salvat; altfel motivul."""
-    if not isinstance(workflow, dict) or workflow.get("schema_version") != SCHEMA_VERSION:
+    """"" dacă workflow-ul e complet și poate fi salvat; altfel motivul.
+
+    Primește și JSON deteriorat: nicio structură greșită nu produce excepții.
+    """
+    if not isinstance(workflow, dict):
+        return "format necunoscut"
+    version = workflow.get("schema_version")
+    if type(version) is not int or version != SCHEMA_VERSION:
         return "format necunoscut"
     actions = workflow.get("actions")
-    if not workflow.get("initial_url") or not isinstance(actions, list):
+    url = workflow.get("initial_url")
+    if not isinstance(url, str) or not url or not isinstance(actions, list):
         return "lipsește URL-ul inițial sau lista de acțiuni"
     if len(actions) > MAX_ACTIONS:
         return f"peste {MAX_ACTIONS} acțiuni"
+    if not all(isinstance(a, dict) for a in actions):
+        return "lista de acțiuni conține elemente invalide"
     clicks = [a for a in actions if a.get("type") == "click"]
     if not clicks:
         return "niciun click înregistrat"
     for click in clicks:
-        where = f"acțiunea {click.get('seq')}"
-        chain = (click.get("frame") or {}).get("chain")
-        if chain is None:
-            return f"{where}: frame-ul nu a putut fi identificat"
-        if not any(loc.get("count") == 1 for loc in click.get("locators") or []):
-            return f"{where}: niciun locator nu identifică unic elementul"
+        reason = _click_problem(click)
+        if reason:
+            return f"acțiunea {click.get('seq')}: {reason}"
+    return ""
+
+
+def _click_problem(click: dict) -> str:
+    frame = click.get("frame")
+    chain = frame.get("chain") if isinstance(frame, dict) else None
+    if not isinstance(chain, list) or not all(isinstance(step, dict) for step in chain):
+        return "frame-ul nu a putut fi identificat"
+    locators = click.get("locators")
+    if not isinstance(locators, list) or not all(isinstance(loc, dict) for loc in locators):
+        return "locatori invalizi"
+    if not any(type(loc.get("count")) is int and loc["count"] == 1 for loc in locators):
+        return "niciun locator nu identifică unic elementul"
     return ""
 
 
