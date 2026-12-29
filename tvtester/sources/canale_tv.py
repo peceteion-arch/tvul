@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import random
+import time
 from functools import partial
 from urllib.parse import urlparse
 
@@ -46,6 +47,11 @@ from ..util import first_line, is_http_url
 
 # Ordinea capturilor verificate: un rezultat întârziat nu suprascrie o captură mai nouă.
 _CAPTURE_IDS = itertools.count(1)
+
+# Lista de canale se populează progresiv: se citește abia după ce numărul de
+# elemente nu s-a mai schimbat `LIST_STABLE_S` secunde.
+LIST_STABLE_S = 2.0
+LIST_POLL_S = 0.25
 
 # Cerințele canale-tv.net pentru embed: iframe fără `sandbox`, cu referrer.
 # Toate atributele se pun ÎNAINTE de `src` și de inserarea în pagină.
@@ -96,18 +102,26 @@ class CanaleTvMixin:
             self._emit(Kind.CHANNELS, data=[])
             return []
 
+        rows = page.locator(EMBED_SELECTOR)
+        await self._wait_list_stable(rows)
+
         # Ținută separat: `_main_url` se schimbă la orice pagină deschisă.
         self._parent_url = page.url
-        raw = await page.locator(EMBED_SELECTOR).evaluate_all(JS_READ_CHANNELS)
+        raw = await rows.evaluate_all(JS_READ_CHANNELS)
 
         channels: list[Channel] = []
         seen: set[str] = set()
+        duplicates = invalid = 0
 
         for item in raw:
             name = (item.get("name") or "").strip()
             url = (item.get("url") or "").strip()
 
-            if not is_http_url(url) or url in seen:
+            if not is_http_url(url):
+                invalid += 1
+                continue
+            if url in seen:
+                duplicates += 1
                 continue
 
             seen.add(url)
@@ -122,9 +136,34 @@ class CanaleTvMixin:
                         referer=self._parent_url)
             )
 
+        self._emit(
+            Kind.INFO,
+            f"Lista de canale: elemente HTML={len(raw)}, URL valide={len(raw) - invalid}, "
+            f"duplicate={duplicates}, URL invalide={invalid}, canale emise={len(channels)}",
+        )
         self._emit(Kind.STATUS, f"Canale găsite: {len(channels)}")
         self._emit(Kind.CHANNELS, data=channels)
         return channels
+
+    async def _wait_list_stable(self, rows) -> None:
+        """Așteaptă ca numărul de elemente să nu se mai schimbe, cel mult `EMBED_WAIT_MS`."""
+        started = changed = time.monotonic()
+        deadline = started + EMBED_WAIT_MS / 1000
+        count = await rows.count()
+
+        while time.monotonic() - changed < LIST_STABLE_S:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self._emit(
+                    Kind.WARNING,
+                    f"Lista de canale nu s-a stabilizat în {EMBED_WAIT_MS / 1000:g} s; "
+                    f"citesc elementele disponibile ({count} la ultima verificare).",
+                )
+                return
+            await asyncio.sleep(min(LIST_POLL_S, left))
+            current = await rows.count()
+            if current != count:
+                count, changed = current, time.monotonic()
 
     def read_channels(self):
         return self.submit(self._read_channels())
