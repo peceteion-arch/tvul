@@ -1,5 +1,7 @@
 """Recorder pe engine-ul real și Chromium real, cu iframe cross-origin izolat pe proces."""
 
+import asyncio
+import contextlib
 import json
 import queue
 import threading
@@ -73,10 +75,12 @@ def site():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
+    server.server_close()
 
 
-@pytest.fixture
-def engine(site, monkeypatch, tmp_path):
+@contextlib.contextmanager
+def running_engine(monkeypatch, tmp_path, start_url, launch_error=None):
+    """Engine pornit pe `start_url`; oprit și așteptat și când inițializarea eșuează."""
     from tvtester import browser as browser_mod
     from tvtester.engine import core
 
@@ -88,6 +92,8 @@ def engine(site, monkeypatch, tmp_path):
             original = pw.chromium.launch_persistent_context
 
             async def launch(**kw):
+                if launch_error:
+                    raise RuntimeError(launch_error)
                 kw.update(executable_path=CHROMIUM, headless=True)
                 kw.pop("channel", None)
                 kw["args"] = list(kw.get("args", [])) + ["--no-sandbox", "--site-per-process"]
@@ -101,15 +107,30 @@ def engine(site, monkeypatch, tmp_path):
     events = queue.Queue()
     eng = browser_mod.BrowserEngine(events)
     eng.events = events
-    eng.start(site + "/next")
-    wait_event(eng, lambda e: e.kind == Kind.STATUS and "deschisă" in e.message)
-    yield eng
-    eng.stop()
-    eng._thread and eng._thread.join(20)
+    try:
+        eng.start(start_url)
+        wait_startup(eng)
+        yield eng
+    finally:
+        stop_and_join(eng)
 
 
-def wait_event(engine, match, seconds=40):
+def stop_and_join(engine):
+    engine.stop()
+    if engine._thread:
+        engine._thread.join(20)
+    assert not engine.is_alive(), "thread-ul BrowserEngine nu s-a oprit"
+
+
+@pytest.fixture
+def engine(site, monkeypatch, tmp_path):
+    with running_engine(monkeypatch, tmp_path, site + "/next") as eng:
+        yield eng
+
+
+def wait_event(engine, match, seconds=40, fatal=()):
     end = time.time() + seconds
+    seen = []
     while time.time() < end:
         try:
             event = engine.events.get(timeout=0.2)
@@ -117,7 +138,15 @@ def wait_event(engine, match, seconds=40):
             continue
         if match(event):
             return event
-    raise AssertionError("evenimentul așteptat nu a venit")
+        seen.append(f"{event.kind}: {event.message}")
+        if event.kind in fatal:
+            break
+    raise AssertionError("evenimentul așteptat nu a venit; primite:\n" + "\n".join(seen[-20:]))
+
+
+def wait_startup(engine):
+    return wait_event(engine, lambda e: e.kind == Kind.STATUS and "Pagina a fost deschisă" in e.message,
+                      fatal=(Kind.ERROR, Kind.STOPPED))
 
 
 def recorder_state(engine, state):
@@ -287,12 +316,42 @@ def test_closing_the_tab_aborts(engine, site):
     assert engine.stop_recording(2).result(timeout=20)
 
 
-def test_stopping_chrome_cleans_up(engine, site):
+@pytest.mark.parametrize("how", ["stop", "double_stop", "window_closed"])
+def test_stopping_chrome_cleans_up(engine, site, how):
     start(engine, site)
-    engine.stop()
-    assert "Chrome" in recorder_state(engine, "failed")["reason"]
+    loop, browser = engine._loop, engine._context.browser
+    if how == "window_closed":
+        async def close():
+            await engine._context.close()
+
+        asyncio.run_coroutine_threadsafe(close(), loop)
+    else:
+        engine.stop()
+        if how == "double_stop":          # al doilea loop.stop cade în timpul curățării
+            loop.call_soon_threadsafe(lambda: loop.call_later(0.01, loop.stop))
+    # La închiderea ferestrei, tabul se poate închide înaintea contextului.
+    assert "închis" in recorder_state(engine, "failed")["reason"]
+    wait_event(engine, lambda e: e.kind == Kind.STOPPED, seconds=20)
     engine._thread.join(20)
-    assert engine._recording is None and not engine.is_alive()
+    assert not engine.is_alive()
+    assert engine._recording is None and engine._context is None and engine._playwright is None
+    assert loop.is_closed() and not asyncio.all_tasks(loop)
+    assert browser is None or not browser.is_connected()
+
+
+@pytest.mark.parametrize("launch_error, expected", [
+    (None, "Nu am putut deschide"), ("lansare imposibilă", "lansare imposibilă")])
+def test_failed_initialisation_stops_the_engine_and_keeps_the_reason(
+        monkeypatch, tmp_path, launch_error, expected):
+    from tvtester.engine import core
+
+    before = threading.enumerate()
+    with pytest.raises(AssertionError, match=expected):
+        with running_engine(monkeypatch, tmp_path, "http://127.0.0.1:1/", launch_error):
+            pytest.fail("inițializarea trebuia să eșueze")
+    assert not [t for t in threading.enumerate()
+                if t not in before and t.name == "browser-engine"]
+    assert core.PROFILE_DIR == tmp_path / "profile"
 
 
 def test_delayed_player_is_recorded_and_a_late_unrelated_iframe_is_not(engine, site, monkeypatch):

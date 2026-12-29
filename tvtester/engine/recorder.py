@@ -308,6 +308,7 @@ class RecorderMixin:
         def current() -> bool:           # False: anulată / abandonată între două așteptări
             return self._recording is recording
 
+        navigating = False
         try:
             await self._stop_embed_capture()     # o singură captură pe pagina principală
             if not current():
@@ -325,7 +326,9 @@ class RecorderMixin:
             await recording.attach(page, binding)
             if not current():
                 return False
+            navigating = True
             await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            navigating = False
             if not current():
                 return False
             await page.bring_to_front()
@@ -335,6 +338,10 @@ class RecorderMixin:
         except Exception as exc:  # noqa: BLE001 - orice eșec lasă recorderul curat
             if not current():                    # anulată: eroarea nu mai interesează
                 return False
+            if navigating:
+                await self._leave_error_page(recording.page)
+            if not current():
+                return False
             await self._end_recording(recording)
             return reject(first_line(exc))
         except asyncio.CancelledError:
@@ -343,6 +350,17 @@ class RecorderMixin:
         self._recorder_event(session, "recording",
                              "înregistrez. Folosește pagina din Chrome, apoi «Oprește și salvează».")
         return True
+
+    async def _leave_error_page(self, page) -> None:
+        """După un `goto` eșuat, pagina de eroare Chrome se poate încărca târziu și ar întrerupe
+        navigarea următoare. O înlocuim cu o pagină goală înainte de a elibera recorderul."""
+        for _ in range(2):          # prima încercare poate fi întreruptă chiar de pagina de eroare
+            try:
+                await page.goto("about:blank")
+                return
+            except Exception as exc:  # noqa: BLE001 - raportăm doar a doua oară
+                error = exc
+        self._emit(Kind.WARNING, f"Recorder: pagina nu a fost golită: {first_line(error)}")
 
     async def _recorder_binding(self, page) -> str:
         """Binding + script de inițializare, o singură dată pe pagină (nu pot fi retrase)."""
@@ -425,8 +443,10 @@ class RecorderMixin:
             asyncio.ensure_future(self._abort_recording("tabul înregistrat a fost închis"))
 
     async def _shutdown(self) -> None:
-        await self._abort_recording("Chrome a fost închis")
-        await super()._shutdown()
+        try:
+            await self._abort_recording("Chrome a fost închis")
+        finally:
+            await super()._shutdown()
 
     # ---------- operații automate refuzate în timpul înregistrării ----------
 

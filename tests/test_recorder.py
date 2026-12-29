@@ -1,6 +1,7 @@
 """Recorder: format, persistență, dialog și blocarea operațiilor automate (fără browser)."""
 
 import asyncio
+import queue
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ from tvtester.catalog.entries import StreamRecord
 from tvtester.catalog.store import StreamStore
 from tvtester.catalog.workflow import click_count, validate_workflow
 from tvtester.engine import recorder
+from tvtester.engine.core import BrowserCore
 from tvtester.engine.recorder import RecorderMixin, sanitize_url
 from tvtester.ui.fallback_dialog import FallbackDialog
 
@@ -380,3 +382,25 @@ def test_cancel_during_start_leaks_nothing(step):
         assert (1, "recording") not in engine.events and (1, "failed") not in engine.events
 
     asyncio.run(run())
+
+
+# ---------- oprirea thread-ului engine-ului (fără browser) ----------
+
+def test_late_loop_stop_does_not_interrupt_shutdown():
+    finished = []
+
+    class Core(BrowserCore):
+        async def _launch(self, _url):
+            self._ready.set()
+
+        async def _shutdown(self):
+            asyncio.get_running_loop().call_soon(asyncio.get_running_loop().stop)
+            await asyncio.sleep(0.05)
+            finished.append(True)
+
+    engine = Core(queue.Queue())
+    engine.start("http://tv/")
+    assert engine._ready.wait(5)
+    engine.stop()
+    engine._thread.join(5)
+    assert finished == [True] and not engine.is_alive()

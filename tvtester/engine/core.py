@@ -25,6 +25,10 @@ from ..util import find_chrome, first_line, is_http_url, shorten
 from .verification import VerificationService
 
 
+# Plasă de siguranță: un pas de închidere care nu răspunde nu are voie să țină thread-ul.
+_CLOSE_S = 10.0
+
+
 class BrowserCore:
     """Controlează Chrome într-un thread dedicat, cu event loop propriu.
 
@@ -43,6 +47,7 @@ class BrowserCore:
 
         # Accesate doar din thread-ul engine-ului.
         self._playwright = None
+        self._driver_tasks: set = set()      # task-urile interne ale conexiunii Playwright
         self._context = None
         self._page: Page | None = None
         self._verification: VerificationService | None = None
@@ -185,14 +190,26 @@ class BrowserCore:
         finally:
             self._ready.clear()
 
-            try:
-                loop.run_until_complete(self._shutdown())
-            except Exception:  # noqa: BLE001
-                pass
+            self._run_to_end(loop, self._shutdown())
+            self._run_to_end(loop, loop.shutdown_asyncgens())
 
             loop.close()
             self._loop = None
             self._emit(Kind.STOPPED)
+
+    def _run_to_end(self, loop: asyncio.AbstractEventLoop, coroutine) -> None:
+        """Rulează corutina până la capăt, chiar dacă un `loop.stop()` întârziat (al doilea
+        `stop()`, fereastra închisă) întrerupe `run_until_complete`."""
+        task = loop.create_task(coroutine)
+        while not task.done():
+            try:
+                loop.run_until_complete(task)
+            except RuntimeError:
+                pass     # loop oprit înainte de final (reluăm) sau eroarea task-ului (mai jos)
+            except Exception:  # noqa: BLE001 - raportată mai jos
+                pass
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            self._emit(Kind.ERROR, f"Oprirea Chrome a eșuat: {first_line(exc) or type(exc).__name__}")
 
     async def _launch(self, start_url: str) -> None:
         self._verification = VerificationService()
@@ -229,7 +246,9 @@ class BrowserCore:
             launch_options["channel"] = "chrome"
             self._emit(Kind.WARNING, "chrome.exe nu a fost găsit; folosesc channel='chrome'.")
 
+        before = asyncio.all_tasks()
         self._playwright = await async_playwright().start()
+        self._driver_tasks = asyncio.all_tasks() - before
         self._context = await self._playwright.chromium.launch_persistent_context(
             **launch_options
         )
@@ -257,6 +276,7 @@ class BrowserCore:
         # Navigarea inițială rulează în fundal: un timeout aici nu trebuie
         # să oprească aplicația.
         self._startup_task = asyncio.ensure_future(self._open_page(start_url))
+        self._startup_task.add_done_callback(self._report_failure)
 
     async def _shutdown(self) -> None:
         self._closing = True
@@ -265,30 +285,38 @@ class BrowserCore:
 
         embed_capture = getattr(self, "_embed_capture", None)
         if embed_capture is not None:
-            await embed_capture.close()
+            await self._close_step("captura Embed", embed_capture.close())
 
-        current = asyncio.current_task()
-        pending = [t for t in asyncio.all_tasks() if t is not current]
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        # Conexiunea Playwright rămâne activă: fără ea `context.close()` nu primește răspuns.
+        await self._cancel_tasks(keep=self._driver_tasks)
 
-        try:
-            if self._context:
-                await self._context.close()
-        except Exception:  # noqa: BLE001
-            pass
+        if self._context:
+            await self._close_step("închiderea contextului", self._context.close())
+        if self._playwright:
+            await self._close_step("oprirea Playwright", self._playwright.stop())
 
-        try:
-            if self._playwright:
-                await self._playwright.stop()
-        except Exception:  # noqa: BLE001
-            pass
+        await self._cancel_tasks()
 
+        self._driver_tasks = set()
         self._context = None
         self._playwright = None
         self._page = None
+
+    async def _close_step(self, label: str, awaitable) -> None:
+        """Un pas eșuat se raportează și nu îi împiedică pe următorii."""
+        try:
+            await asyncio.wait_for(awaitable, _CLOSE_S)
+        except Exception as exc:  # noqa: BLE001
+            self._emit(Kind.WARNING, f"Oprire, {label}: {first_line(exc) or type(exc).__name__}")
+
+    async def _cancel_tasks(self, keep: set = frozenset()) -> None:
+        current = asyncio.current_task()
+        pending = [t for t in asyncio.all_tasks() if t is not current and t not in keep]
+        for task in pending:
+            task.cancel()
+        for result in await asyncio.gather(*pending, return_exceptions=True):
+            if isinstance(result, Exception):
+                self._emit(Kind.WARNING, f"Oprire, task: {first_line(result) or type(result).__name__}")
 
     # --------------------------------------------------------
     # EVENT HANDLERS (thread-ul engine)
