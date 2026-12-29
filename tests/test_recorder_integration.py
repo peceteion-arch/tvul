@@ -302,6 +302,7 @@ def test_automation_is_refused_and_empty_recording_is_not_valid(engine, site):
 
 def test_closing_the_tab_aborts(engine, site):
     start(engine, site)
+    context, browser = engine._context, engine._context.browser
     on_page(engine, lambda p: p.locator("#start").click())
 
     async def close():
@@ -311,18 +312,26 @@ def test_closing_the_tab_aborts(engine, site):
     assert "închis" in recorder_state(engine, "failed")["reason"]
     assert engine.stop_recording(1).result(timeout=20) is None
     assert engine._recording is None
+    assert engine.is_alive() and browser.is_connected() and engine._context is context
     start(engine, site, 2)                            # tab nou, recorder refolosibil
     on_page(engine, lambda p: p.locator("#start").click())
     assert engine.stop_recording(2).result(timeout=20)
+    assert browser.is_connected() and engine._context is context   # oprirea nu închide Chrome
+    stop_and_join(engine)
+    assert not browser.is_connected()
 
 
-@pytest.mark.parametrize("how", ["stop", "double_stop", "window_closed"])
+@pytest.mark.parametrize("how", ["stop", "double_stop", "window_closed", "context_closed"])
 def test_stopping_chrome_cleans_up(engine, site, how):
     start(engine, site)
     loop, browser = engine._loop, engine._context.browser
-    if how == "window_closed":
+    if how in ("window_closed", "context_closed"):
         async def close():
-            await engine._context.close()
+            if how == "context_closed":
+                await engine._context.close()
+            else:                          # Chrome se închide singur, ca la închiderea ferestrei
+                session = await engine._context.new_cdp_session(engine._page)
+                await session.send("Browser.close")
 
         asyncio.run_coroutine_threadsafe(close(), loop)
     else:

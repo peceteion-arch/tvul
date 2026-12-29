@@ -16,6 +16,10 @@ REFERER = "https://page.example/"
 STREAMS = '{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"format_name":"hls"}}'
 
 
+# Ieșire `framecrc` cu un cadru video, cum o produce FFmpeg la o decodare reușită.
+FRAMECRC = "#media_type 0: video\n0,          0,          0,        1,    28800, 0x00000001\n"
+
+
 def commands(monkeypatch, tmp_path, referer, head):
     """Rulează probe_candidate cu procese false; întoarce (cmd ffprobe, cmd ffmpeg)."""
     exe = tmp_path / "ff"
@@ -28,7 +32,7 @@ def commands(monkeypatch, tmp_path, referer, head):
 
     def run(cmd, timeout):
         seen.append(cmd)
-        out = "extension_picky" if "-h" in cmd else (STREAMS if cmd[0] == "ffprobe" else "")
+        out = "extension_picky" if "-h" in cmd else (STREAMS if cmd[0] == "ffprobe" else FRAMECRC)
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
     capture = Capture()

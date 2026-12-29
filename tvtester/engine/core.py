@@ -291,7 +291,12 @@ class BrowserCore:
         await self._cancel_tasks(keep=self._driver_tasks)
 
         if self._context:
+            browser = self._context.browser
             await self._close_step("închiderea contextului", self._context.close())
+            # `context.close()` revine imediat dacă închiderea a început deja (fereastră închisă,
+            # alt apel întrerupt); fără acest pas, Playwright s-ar opri înaintea deconectării.
+            if browser is not None:
+                await self._close_step("închiderea browserului", browser.close())
         if self._playwright:
             await self._close_step("oprirea Playwright", self._playwright.stop())
 
