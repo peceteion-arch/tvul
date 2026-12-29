@@ -1,0 +1,56 @@
+        monkeypatch.setattr(media_probe, "resolve_ffprobe", lambda p: "ffprobe")
+        monkeypatch.setattr(media_probe, "resolve_ffmpeg", lambda p, q: "ffmpeg")
+        seen = []
+
+        def run(cmd, timeout):
+            seen.append(cmd)
+            out = "extension_picky" if "-h" in cmd else (STREAMS if cmd[0] == "ffprobe" else "")
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        capture = Capture()
+        capture._on_cdp_meta({"url": "https://cdn.example/x.htm", "referer": referer, "status": 200,
+                             "method": "GET", "content_type": "text/html", "resource_type": "xhr"})
+        result = probe_candidate(capture.candidates[0], runner=run)
+>       assert result.status is ProbeStatus.VIDEO_ONLY
+E       AssertionError: assert <ProbeStatus.UNKNOWN: 'UNKNOWN'> is <ProbeStatus.VIDEO_ONLY: 'VIDEO_ONLY'>
+E        +  where <ProbeStatus.UNKNOWN: 'UNKNOWN'> = MediaProbeResult(status=<ProbeStatus.UNKNOWN: 'UNKNOWN'>, has_video=True, has_audio=False, width=0, height=0, video_codecs=('h264',), audio_codecs=(), format_name='hls', duration=None, decode_ok=False, reason='no_decode_output', detail='cadre produse: video=0').status
+E        +  and   <ProbeStatus.VIDEO_ONLY: 'VIDEO_ONLY'> = ProbeStatus.VIDEO_ONLY
+
+tests\test_hls_content.py:38: AssertionError
+___________________________________________________________ test_stopping_chrome_cleans_up[window_closed] ____________________________________________________________
+
+engine = <tvtester.browser.BrowserEngine object at 0x0000029037B74EF0>, site = 'http://127.0.0.1:63917', how = 'window_closed'
+
+    @pytest.mark.parametrize("how", ["stop", "double_stop", "window_closed"])
+    def test_stopping_chrome_cleans_up(engine, site, how):
+        start(engine, site)
+        loop, browser = engine._loop, engine._context.browser
+        if how == "window_closed":
+            async def close():
+                await engine._context.close()
+
+            asyncio.run_coroutine_threadsafe(close(), loop)
+        else:
+            engine.stop()
+            if how == "double_stop":          # al doilea loop.stop cade în timpul curățării
+                loop.call_soon_threadsafe(lambda: loop.call_later(0.01, loop.stop))
+        # La închiderea ferestrei, tabul se poate închide înaintea contextului.
+        assert "închis" in recorder_state(engine, "failed")["reason"]
+        wait_event(engine, lambda e: e.kind == Kind.STOPPED, seconds=20)
+        engine._thread.join(20)
+        assert not engine.is_alive()
+        assert engine._recording is None and engine._context is None and engine._playwright is None
+        assert loop.is_closed() and not asyncio.all_tasks(loop)
+>       assert browser is None or not browser.is_connected()
+E       assert (<Browser type=<BrowserType name=chromium executable_path=C:\Users\Admin\AppData\Local\ms-playwright\chromium-1228\chrome-win64\chrome.exe> version=149.0.7827.55> is None or not True)
+E        +  where True = is_connected()
+E        +    where is_connected = <Browser type=<BrowserType name=chromium executable_path=C:\Users\Admin\AppData\Local\ms-playwright\chromium-1228\chrome-win64\chrome.exe> version=149.0.7827.55>.is_connected
+
+tests\test_recorder_integration.py:339: AssertionError
+====================================================================== short test summary info =======================================================================
+SKIPPED [1] tests\test_ui_monitor.py:11: necesită un display (rulează cu xvfb-run)
+SKIPPED [2] tests\test_ui_smoke.py:13: necesită un display (rulează cu xvfb-run)
+SKIPPED [1] tests\test_ui_tvtun.py:13: necesită un display (rulează cu xvfb-run)
+SKIPPED [1] tests\test_hls_content.py:64: necesită FFmpeg și FFprobe reale
+======================================== 17 failed, 753 passed, 5 skipped, 12 errors, 10 subtests passed in 616.62s (0:10:16) ========================================
+PS E:\tvtester>
