@@ -8,9 +8,11 @@ O sursă e GOOD numai dacă verificarea existentă întoarce `VALID`.
 from __future__ import annotations
 
 import asyncio
+import copy
 
 from playwright.async_api import Error as PlaywrightError
 
+from ..catalog.entries import FallbackSource
 from ..config import MANIFEST_RE, PAGE_TIMEOUT_MS, USE_CDP_OBSERVER
 from ..models import Kind, StreamCandidate
 from ..util import first_line, is_http_url, shorten
@@ -18,6 +20,7 @@ from .candidates import mask_url
 from .capture import AntiBotDetected, check_antibot, close_page
 from .fallback_player import AccessClock, AccessUnavailable, GatedPlayer
 from .fallback_probe import PAGE, CandidateTracker, is_good  # noqa: F401 - is_good reexportat
+from .workflow_replayer import INCOMPATIBLE, WorkflowReplayer, check_workflow
 
 FALLBACK_DETECT_S = 20.0    # cât mai ascultăm traficul după pornirea redării
 FALLBACK_PHASE_S = 120.0    # limita de verificare pentru o sursă din player
@@ -63,9 +66,12 @@ async def _within(coro, limit_s: float, clock: AccessClock):
 class FallbackMixin:
     """Testarea secvențială a surselor fallback ale unui canal."""
 
-    def test_fallbacks(self, key: str, sources: list[str], run_id: int):
-        """Future cu {"url", "referer", "source"} sau None; `.cancel()` oprește testul."""
-        return self.submit(self._test_fallbacks(key, list(sources), run_id))
+    def test_fallbacks(self, key: str, sources: list[FallbackSource], run_id: int):
+        """Future cu {"url", "referer", "source", "source_id"} sau None; `.cancel()` oprește testul.
+
+        Engine-ul primește copii: editările din UI nu ating testul în curs.
+        """
+        return self.submit(self._test_fallbacks(key, copy.deepcopy(list(sources)), run_id))
 
     def _fallback_event(self, key: str, run_id: int, index: int, status: str,
                         detail: str = "", url: str = "", referer: str = "") -> None:
@@ -77,11 +83,16 @@ class FallbackMixin:
             "detail": detail, "url": url, "referer": referer,
         })
 
-    async def _test_fallbacks(self, key: str, sources: list[str], run_id: int) -> dict | None:
+    async def _test_fallbacks(self, key: str, sources: list, run_id: int) -> dict | None:
         for index in range(len(sources)):
             self._fallback_event(key, run_id, index, FallbackStatus.PENDING)
 
-        for index, source in enumerate(sources):
+        for index, item in enumerate(sources):
+            # Un URL simplu este o sursă fără workflow.
+            item = item if isinstance(item, FallbackSource) else FallbackSource(url=item)
+            source = item.url
+            replay = () if item.workflow is None else (item,)
+
             def report(status: str, detail: str = "", _index: int = index, **extra) -> None:
                 self._fallback_event(key, run_id, _index, status, detail, **extra)
 
@@ -90,7 +101,7 @@ class FallbackMixin:
                                     f"{shorten(mask_url(source), 80)}")
             try:
                 found, reason = await _within(
-                    self._try_fallback_source(source, report), FALLBACK_SOURCE_S, report.clock)
+                    self._try_fallback_source(source, report, *replay), FALLBACK_SOURCE_S, report.clock)
             except asyncio.TimeoutError:
                 found, reason = None, f"timp depășit ({FALLBACK_SOURCE_S:g} s)"
             except AntiBotDetected as exc:
@@ -101,7 +112,8 @@ class FallbackMixin:
             if found is not None:
                 report(FallbackStatus.GOOD, url=found.url, referer=found.referer)
                 self._emit(Kind.VERDICT, f"Sursa fallback {index + 1} este validă.", data=True)
-                return {"url": found.url, "referer": found.referer, "source": source}
+                return {"url": found.url, "referer": found.referer, "source": source,
+                        "source_id": item.id}
             report(FallbackStatus.FAILED, reason)
 
         self._emit(Kind.VERDICT, f"Toate cele {len(sources)} surse fallback au fost testate; "
@@ -111,18 +123,23 @@ class FallbackMixin:
     def _new_tracker(self, label: str) -> CandidateTracker:
         return CandidateTracker(self._emit, label)
 
-    async def _try_fallback_source(self, source: str, report):
+    async def _try_fallback_source(self, source: str, report,
+                                   recorded: FallbackSource | None = None):
         """(candidat valid, "") sau (None, motiv). Tabul și ascultătorii se închid mereu."""
         if not is_http_url(source):
             return None, "URL invalid"
         if self._context is None or self._closing:
             return None, "Chrome nu rulează"
+        if recorded is not None:
+            problem = check_workflow(recorded.workflow)
+            if problem:
+                return None, f"{INCOMPATIBLE}: {problem}"
 
         tracker = self._new_tracker(shorten(source, 200))
         page = None
         reason = "oprit sau anulat"
         try:
-            if is_direct_media_url(source):
+            if recorded is None and is_direct_media_url(source):
                 report(FallbackStatus.VALIDATING, "adresă directă de manifest")
                 tracker.add(StreamCandidate(source, "", "GET", 200, "", "other"), PAGE)
                 found = await tracker.drain(0, FALLBACK_PHASE_S)
@@ -142,6 +159,10 @@ class FallbackMixin:
             if response is not None and response.status >= 400:
                 reason = f"HTTP {response.status}"
                 return None, reason
+
+            if recorded is not None:
+                found, reason = await self._replay_source(page, recorded, tracker, report)
+                return found, reason
 
             report(FallbackStatus.WAITING_PLAYER)
             player = GatedPlayer(page, self._emit, lambda: tracker.hits,
@@ -163,6 +184,36 @@ class FallbackMixin:
                 page.remove_listener("response", tracker.on_response)
                 await tracker.detach_cdp()
                 await close_page(page)
+
+    async def _replay_source(self, page, source: FallbackSource, tracker: CandidateTracker,
+                             report):
+        """Execută workflow-ul sursei, verificând în paralel traficul apărut.
+
+        Un replay eșuat înseamnă sursă eșuată; unul reușit nu înseamnă sursă validă.
+        """
+        replayer = WorkflowReplayer(
+            page, source.workflow,
+            lambda text: report(FallbackStatus.WAITING_PLAYBACK, text))
+        task = asyncio.ensure_future(replayer.run())
+        winner = None
+        try:
+            while not task.done():
+                winner = winner or tracker.step()
+                await asyncio.sleep(0.25)
+            result = task.result()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if not result.ok:
+            return None, f"replay, {result.status}: {result.detail}"
+        if result.detail:
+            self._emit(Kind.WARNING, f"[FALLBACK] workflow: {result.detail}")
+        if winner is None:
+            report(FallbackStatus.VALIDATING, "după workflow")
+            winner = await tracker.drain(FALLBACK_DETECT_S, FALLBACK_PHASE_S)
+        if winner is not None:
+            return winner, ""
+        return None, f"workflow executat, fără stream valid ({tracker.summary(PAGE)})"
 
     async def _play_and_check(self, action, tracker: CandidateTracker, report, label: str):
         """Pornește redarea în paralel cu verificarea candidaților deja apăruți."""

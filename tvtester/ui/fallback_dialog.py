@@ -168,13 +168,13 @@ class FallbackDialog:
         self._save(items, index + step)
 
     def test(self) -> None:
-        urls = self.sources()
-        if not urls or self._locked():
+        items = self._records()   # sursele complete: ID, URL, workflow
+        if not items or self._locked():
             return
         self.results.clear()
         self.refresh()
         self.run_id = next_run_id()
-        self.future = self.app.safe(self.app.browser.test_fallbacks, self.key, urls, self.run_id)
+        self.future = self.app.safe(self.app.browser.test_fallbacks, self.key, items, self.run_id)
 
     def stop(self) -> None:
         if not self._busy():

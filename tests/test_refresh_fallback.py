@@ -73,7 +73,8 @@ def test_successful_primary_does_not_run_fallback(tmp_path):
 def test_failed_primary_saves_fallback_result_automatically(tmp_path):
     env = _Env(tmp_path)
     env.pump(2)
-    assert [c[:2] for c in env.fallback_calls] == [("a", PAGES)]
+    assert [(c[0], [s.url for s in c[1]]) for c in env.fallback_calls] == [("a", PAGES)]
+    assert env.fallback_calls[0][1] == env.store.records["a"].fallback_sources   # ID + workflow
     assert env.run.done == 0 and env.tab._refresh is env.run
     env.pending[0].set_result({"url": "http://good/v.m3u8", "referer": "http://f2/"})
     env.pump()

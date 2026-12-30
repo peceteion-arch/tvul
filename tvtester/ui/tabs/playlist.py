@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import random
 import threading
 import time
@@ -1094,7 +1095,7 @@ class PlaylistTab(BaseTab):
                         slot: "_RefreshSlot", reason: str) -> bool:
         """Pornește sursele fallback în locul capturii eșuate (același slot din coadă)."""
         record = self.app.streams.get(key)
-        sources = list(record.fallback_urls) if record else []
+        sources = copy.deepcopy(record.fallback_sources) if record else []
         if not sources:
             return False
 
