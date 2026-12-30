@@ -33,7 +33,10 @@ def test_dialog_keeps_workflow_on_its_source_after_reorder_and_edit(tmp_path):
     dialog._index = lambda: 1
     dialog.move(-1)
     dialog._index, dialog._ask = lambda: 0, lambda *a, **k: "http://nou/"
+    warnings = []
+    dialog._warn = warnings.append
     dialog.edit()
+    assert len(warnings) == 1
     dialog.test()
     items = {s.id: s for s in sent[0]}
     assert [s.id for s in sent[0]][:2] == [second, first]

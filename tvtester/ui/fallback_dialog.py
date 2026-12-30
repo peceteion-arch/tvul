@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog
 
 from ..catalog.entries import ST_OK, FallbackSource
 from ..catalog.workflow import click_count
+from ..engine.workflow_replayer import change_url, source_problem
 from ..engine.candidates import mask_url
 from ..models import Kind
 from ..util import is_http_url
@@ -96,8 +97,10 @@ class FallbackDialog:
         items = self._records()
         for index, url in enumerate(self.sources()):
             source = items[index]
-            flow = (f"v{source.workflow_version or 1} · {click_count(source.workflow)} clickuri"
-                    if source.workflow else "")
+            flow = ""
+            if source.workflow is not None:
+                flow = ("de reînregistrat" if source_problem(source) else
+                        f"v{source.workflow_version} · {click_count(source.workflow)} clickuri")
             data = self.results.get(index, {})
             info = data.get("url") or data.get("detail", "")
             self.tree.insert("", tk.END, iid=str(index),
@@ -148,8 +151,11 @@ class FallbackDialog:
         items = self._records()
         url = self._ask(items[index].url, skip=index)
         if url:
-            items[index].url = url  # ID-ul și workflow-ul rămân
+            rerecord = change_url(items[index], url)   # ID-ul și workflow-ul rămân
             self._save(items, index)
+            if rerecord:
+                self._warn("URL-ul s-a modificat. Workflow-ul înregistrat nu va fi executat "
+                           "pe noua pagină; folosește «Reînregistrează».")
 
     def remove(self) -> None:
         index = self._index()
@@ -208,8 +214,8 @@ class FallbackDialog:
             self._warn("Oprește întâi testarea sau reîmprospătarea în curs.")
             return
         source = self._records()[index]   # de aici contează ID-ul, nu poziția
-        if bool(source.workflow) != existing:
-            self._warn("Sursa are deja un workflow; folosește «Reînregistrează»." if source.workflow
+        if (source.workflow is not None) != existing:
+            self._warn("Sursa are deja un workflow; folosește «Reînregistrează»." if not existing
                        else "Sursa nu are încă un workflow; folosește «Înregistrează workflow».")
             return
         self.recording = (next_run_id(), source.id)

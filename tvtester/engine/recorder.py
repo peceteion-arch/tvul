@@ -26,6 +26,8 @@ from .recorder_js import JS_DESCRIBE_ELEMENT, JS_INSTALL, JS_UNINSTALL
 _SECRET_WORDS = ("token", "auth", "sig", "key", "pass", "pwd", "sess", "jwt", "code", "secret",
                  "hdnts", "policy", "credential", "email", "user")
 _DRAIN_S = 3.0
+_LEAVE_ATTEMPTS = 5
+_LEAVE_PAUSE_S = 0.2
 # Cât timp după un click (sau după încărcarea frame-ului părinte provocată de el)
 # mai considerăm că navigarea unui iframe este urmarea acelui click.
 _CORRELATE_S = 30.0
@@ -354,12 +356,15 @@ class RecorderMixin:
     async def _leave_error_page(self, page) -> None:
         """După un `goto` eșuat, pagina de eroare Chrome se poate încărca târziu și ar întrerupe
         navigarea următoare. O înlocuim cu o pagină goală înainte de a elibera recorderul."""
-        for _ in range(2):          # prima încercare poate fi întreruptă chiar de pagina de eroare
+        # Fiecare încercare poate fi întreruptă de pagina de eroare sau de încercarea precedentă,
+        # încă în curs. Reluarea imediată nu ajunge: lăsăm întâi navigările să se așeze.
+        for attempt in range(_LEAVE_ATTEMPTS):
             try:
                 await page.goto("about:blank")
                 return
-            except Exception as exc:  # noqa: BLE001 - raportăm doar a doua oară
+            except Exception as exc:  # noqa: BLE001 - raportăm doar după ultima încercare
                 error = exc
+                await asyncio.sleep(_LEAVE_PAUSE_S * (attempt + 1))
         self._emit(Kind.WARNING, f"Recorder: pagina nu a fost golită: {first_line(error)}")
 
     async def _recorder_binding(self, page) -> str:

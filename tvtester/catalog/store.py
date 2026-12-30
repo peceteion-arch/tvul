@@ -360,6 +360,7 @@ class StreamStore:
             if source.id == source_id:
                 source.workflow = copy.deepcopy(workflow)
                 source.workflow_version = (source.workflow_version or 0) + 1
+                source.workflow_url = source.url
                 return True
         return False
 

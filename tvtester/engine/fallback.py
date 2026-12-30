@@ -20,7 +20,7 @@ from .candidates import mask_url
 from .capture import AntiBotDetected, check_antibot, close_page
 from .fallback_player import AccessClock, AccessUnavailable, GatedPlayer
 from .fallback_probe import PAGE, CandidateTracker, is_good  # noqa: F401 - is_good reexportat
-from .workflow_replayer import INCOMPATIBLE, WorkflowReplayer, check_workflow
+from .workflow_replayer import INCOMPATIBLE, WorkflowReplayer, source_problem
 
 FALLBACK_DETECT_S = 20.0    # cât mai ascultăm traficul după pornirea redării
 FALLBACK_PHASE_S = 120.0    # limita de verificare pentru o sursă din player
@@ -131,7 +131,7 @@ class FallbackMixin:
         if self._context is None or self._closing:
             return None, "Chrome nu rulează"
         if recorded is not None:
-            problem = check_workflow(recorded.workflow)
+            problem = source_problem(recorded)
             if problem:
                 return None, f"{INCOMPATIBLE}: {problem}"
 
@@ -206,8 +206,6 @@ class FallbackMixin:
             await asyncio.gather(task, return_exceptions=True)
         if not result.ok:
             return None, f"replay, {result.status}: {result.detail}"
-        if result.detail:
-            self._emit(Kind.WARNING, f"[FALLBACK] workflow: {result.detail}")
         if winner is None:
             report(FallbackStatus.VALIDATING, "după workflow")
             winner = await tracker.drain(FALLBACK_DETECT_S, FALLBACK_PHASE_S)

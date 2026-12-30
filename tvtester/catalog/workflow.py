@@ -50,7 +50,7 @@ def _click_problem(click: dict) -> str:
 
 
 def click_count(workflow: dict | None) -> int:
-    actions = (workflow or {}).get("actions")
+    actions = workflow.get("actions") if isinstance(workflow, dict) else None
     if not isinstance(actions, list):
         return 0
     return sum(isinstance(a, dict) and a.get("type") == "click" for a in actions)

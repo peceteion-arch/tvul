@@ -10,11 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 
-from ..catalog.workflow import validate_workflow
+from ..catalog.workflow import SCHEMA_VERSION, validate_workflow
 from ..util import first_line
 from .recorder import sanitize_url
 
@@ -30,6 +30,7 @@ _SETTLE_S = 0.5
 _CALL_S = 5.0               # plafon pentru un apel Playwright fără timeout propriu
 _POLL_S = 0.2
 _TYPES = ("click", "navigate", "frame_navigate")
+SUPPORTED_SCHEMA_VERSIONS = (SCHEMA_VERSION,)
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,14 @@ class _Stop(Exception):
 
 def check_workflow(workflow) -> str:
     """"" dacă workflow-ul poate fi executat în siguranță; altfel motivul."""
+    if isinstance(workflow, dict):
+        version = workflow.get("schema_version")
+        if version is None:
+            return "lipsește schema_version"
+        if type(version) is not int:
+            return "schema_version invalidă"
+        if version not in SUPPORTED_SCHEMA_VERSIONS:
+            return f"schema_version {version} nesuportată"
     reason = validate_workflow(workflow)
     if reason:
         return reason
@@ -58,12 +67,62 @@ def check_workflow(workflow) -> str:
         return "acțiune fără număr de ordine"
     if len({a["seq"] for a in actions}) != len(actions):
         return "numere de ordine duplicate"
-    for action in actions:
+    last_click = 0
+    for action in sorted(actions, key=lambda a: a["seq"]):
+        label = f"acțiunea {action['seq']}"
         if action.get("type") not in _TYPES:
-            return f"acțiunea {action['seq']}: tip necunoscut"
+            return f"{label}: tip necunoscut"
         frame = action.get("frame")
         if not isinstance(frame, dict) or not isinstance(frame.get("url"), str):
-            return f"acțiunea {action['seq']}: frame lipsă"
+            return f"{label}: frame lipsă"
+        chain = frame.get("chain")
+        if chain is not None and not (isinstance(chain, list)
+                                      and all(isinstance(step, dict) for step in chain)):
+            return f"{label}: lanț de frame-uri invalid"
+        if action["type"] == "click":
+            last_click = action["seq"]
+            continue
+        after = action.get("after_seq")
+        # Recorder-ul pune 0 la încărcare, altfel numărul ultimului click dinainte.
+        if type(after) is not int or after != last_click and not (
+                after == 0 and action["type"] == "navigate"):
+            return f"{label}: after_seq nu indică clickul care a provocat navigarea"
+        if action["type"] == "frame_navigate" and chain == []:
+            return f"{label}: navigare de iframe fără iframe"
+    return ""
+
+
+def url_changed(source) -> bool:
+    """True dacă workflow-ul a fost înregistrat pentru alt URL decât cel actual al sursei.
+
+    Înregistrările vechi nu au `workflow_url`; pentru ele se compară cu `initial_url`,
+    mascat exact cum îl maschează Recorder-ul (niciun parametru nu este eliminat).
+    """
+    if source.workflow is None:
+        return False
+    if source.workflow_url:
+        return source.workflow_url != source.url
+    initial = source.workflow.get("initial_url") if isinstance(source.workflow, dict) else None
+    return isinstance(initial, str) and sanitize_url(source.url) != initial
+
+
+def change_url(source, url: str) -> bool:
+    """Schimbă URL-ul păstrând ID-ul și workflow-ul; True dacă trebuie reînregistrat."""
+    if source.workflow is not None and not source.workflow_url and not url_changed(source):
+        source.workflow_url = source.url
+    source.url = url
+    return url_changed(source)
+
+
+def source_problem(source) -> str:
+    """"" dacă workflow-ul sursei poate fi executat acum; altfel motivul."""
+    reason = check_workflow(source.workflow)
+    if reason:
+        return reason
+    if type(source.workflow_version) is not int or source.workflow_version < 1:
+        return "workflow_version lipsă sau invalidă"
+    if url_changed(source):
+        return "URL-ul sursei s-a modificat; reînregistrează workflow-ul"
     return ""
 
 
@@ -75,7 +134,14 @@ def _path(url: str) -> str:
 def _same_url(live: str, recorded: str) -> bool:
     """URL-urile salvate sunt mascate; parametrii volatili pot diferi între rulări."""
     live = sanitize_url(live)
-    return live == recorded or (live.startswith("http") and _path(live) == _path(recorded))
+    if live == recorded:
+        return True
+    return (live.startswith("http") and _path(live) == _path(recorded)
+            and _query_keys(live) == _query_keys(recorded))
+
+
+def _query_keys(url: str) -> list[str]:
+    return sorted(k for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True))
 
 
 def _build(frame, locator: dict):
@@ -149,29 +215,50 @@ async def _child_frame(parent, step: dict):
                 pass
         return kept
 
-    for frames in ([f for f in children if sanitize_url(f.url) == url],
-                   [f for f in children if _same_url(f.url, url)]):
+    # Calea structurală contează numai dacă pornește de la un ID; altfel indică doar o poziție.
+    stable = [l for l in locators
+              if not l.get("structural") or str(l.get("value", "")).startswith("#")]
+    exact = [f for f in children if sanitize_url(f.url) == url]
+    if exact:
         # `about:`/`data:` nu identifică nimic: sunt obligatorii numele sau locatorii.
-        if len(frames) == 1 and url.startswith("http"):
-            return frames[0], ""
-        if frames:
-            named = [f for f in frames if name and f.name == name]
-            if len(named) == 1:
-                return named[0], ""
-            located = await matching(named or frames, locators)
-            if len(located) == 1:
-                return located[0], ""
-            return None, "frame ambiguu"
+        if len(exact) == 1 and url.startswith("http"):
+            # Un locator stabil care indică alt element infirmă potrivirea de URL.
+            recorded, _ = await _find(parent, stable, structural=True)
+            if recorded is None or await matching(exact, stable):
+                return exact[0], ""
+            return None, "frame neconfirmat"
+        named = [f for f in exact if name and f.name == name]
+        if len(named) == 1:
+            return named[0], ""
+        located = await matching(named or exact, locators)
+        return (located[0], "") if len(located) == 1 else (None, "frame ambiguu")
 
-    # URL schimbat: e nevoie de un locator stabil ȘI de același nume sau același host.
-    host = urlsplit(url).netloc
-    stable = [l for l in locators if not l.get("structural")]
-    frames = [f for f in children
-              if (name and f.name == name) or (host and urlsplit(f.url).netloc == host)]
-    located = await matching(frames, stable)
+    # URL doar asemănător sau schimbat: URL-ul nu dovedește nimic, trebuie o a doua dovadă.
+    similar = [f for f in children if _same_url(f.url, url)]
+    if similar:
+        frames = similar
+    else:
+        host = urlsplit(url).netloc
+        frames = [f for f in children
+                  if (name and f.name == name) or (host and urlsplit(f.url).netloc == host)]
+    named = [f for f in frames if name and f.name == name]
+    if similar and len(named) == 1:
+        return named[0], ""
+    located = await matching(named or frames, stable)
     if len(located) == 1:
         return located[0], ""
-    return None, "frame ambiguu" if located else "frame negăsit"
+    if located or len(frames) > 1:
+        return None, "frame ambiguu"
+    return None, "frame neconfirmat" if frames else "frame negăsit"
+
+
+async def _resolve(page, chain: list):
+    frame, reason = page.main_frame, ""
+    for step in chain:
+        frame, reason = await _child_frame(frame, step)
+        if frame is None:
+            break
+    return frame, reason
 
 
 class WorkflowReplayer:
@@ -179,10 +266,11 @@ class WorkflowReplayer:
         self.page = page
         self.workflow = workflow
         self._progress = on_progress or (lambda text: None)
-        self._navigations: list[tuple[bool, str]] = []   # (frame principal?, URL)
+        self._navigations: list[tuple] = []             # (frame, URL în momentul navigării)
+        self._confirmed: set[int] = set()               # fiecare navigare confirmă o acțiune
 
     def _on_navigated(self, frame) -> None:
-        self._navigations.append((frame == self.page.main_frame, frame.url))
+        self._navigations.append((frame, frame.url))
 
     async def run(self) -> ReplayResult:
         problem = check_workflow(self.workflow)
@@ -191,7 +279,6 @@ class WorkflowReplayer:
         actions = sorted(self.workflow["actions"], key=lambda a: a["seq"])
         total = sum(a["type"] == "click" for a in actions)
         marks: dict[int, int] = {}      # seq de click -> navigările văzute înaintea lui
-        warnings: list[str] = []
         done = 0
         self.page.on("framenavigated", self._on_navigated)
         try:
@@ -201,10 +288,10 @@ class WorkflowReplayer:
                     self._progress(f"workflow: click {done}/{total}")
                     marks[action["seq"]] = await self._click(action)
                 else:
-                    await self._await_navigation(action, marks, warnings)
-            return ReplayResult(SUCCESS, "; ".join(warnings))
+                    await self._await_navigation(action, marks)
+            return ReplayResult(SUCCESS)
         except _Stop as stop:
-            return ReplayResult(stop.status, "; ".join([stop.detail, *warnings]))
+            return ReplayResult(stop.status, stop.detail)
         except PlaywrightError as exc:
             return ReplayResult(ACTION_FAILED, first_line(exc))
         finally:
@@ -215,11 +302,7 @@ class WorkflowReplayer:
         start = loop.time()
         label = f"acțiunea {action['seq']}"
         while True:
-            frame, reason = self.page.main_frame, ""
-            for step in action["frame"]["chain"]:
-                frame, reason = await _child_frame(frame, step)
-                if frame is None:
-                    break
+            frame, reason = await _resolve(self.page, action["frame"]["chain"])
             locator = None
             if frame is not None:
                 locator, reason = await _find(frame, action["locators"],
@@ -239,23 +322,34 @@ class WorkflowReplayer:
         await asyncio.sleep(_SETTLE_S)
         return mark
 
-    async def _await_navigation(self, action: dict, marks: dict, warnings: list) -> None:
-        mark = marks.get(action.get("after_seq"))
+    async def _navigation_index(self, action: dict, mark: int) -> int | None:
+        """Navigarea de după click care corespunde acțiunii: aceeași pagină sau același iframe."""
+        url, chain = action["frame"]["url"], action["frame"].get("chain")
+        main = self.page.main_frame
+        seen = [(i, frame) for i, (frame, live) in enumerate(self._navigations)
+                if i >= mark and i not in self._confirmed and _same_url(live, url)]
+        if action["type"] == "navigate":
+            return next((i for i, frame in seen if frame == main), None)
+        seen = [(i, frame) for i, frame in seen if frame != main]
+        if chain:
+            target, _ = await _resolve(self.page, chain)
+            return next((i for i, frame in seen if frame == target), None)
+        # Fără lanț înregistrat: numai URL identic, într-un singur iframe.
+        seen = [(i, frame) for i, frame in seen if sanitize_url(self._navigations[i][1]) == url]
+        return seen[0][0] if len({frame for _, frame in seen}) == 1 else None
+
+    async def _await_navigation(self, action: dict, marks: dict) -> None:
+        mark = marks.get(action["after_seq"])
         if mark is None:
             return                  # navigare de la încărcare, fără click care să o provoace
-        main = action["type"] == "navigate"
-        url = action["frame"]["url"]
         loop = asyncio.get_running_loop()
         start = loop.time()
-        while not any(is_main == main and _same_url(seen, url)
-                      for is_main, seen in self._navigations[mark:]):
+        while (index := await self._navigation_index(action, mark)) is None:
             if loop.time() - start >= NAVIGATION_TIMEOUT_S:
-                if main:
-                    raise _Stop(TIMEOUT, f"acțiunea {action['seq']}: pagina nu a navigat")
-                # Un iframe lipsă oprește oricum replay-ul dacă un click următor are nevoie de el.
-                warnings.append(f"acțiunea {action['seq']}: navigarea iframe nu a apărut")
-                return
+                what = "pagina" if action["type"] == "navigate" else "iframe-ul"
+                raise _Stop(TIMEOUT, f"acțiunea {action['seq']}: {what} nu a navigat")
             await asyncio.sleep(_POLL_S)
-        if main:
+        self._confirmed.add(index)
+        if action["type"] == "navigate":
             await self.page.wait_for_load_state("domcontentloaded",
                                                 timeout=NAVIGATION_TIMEOUT_S * 1000)

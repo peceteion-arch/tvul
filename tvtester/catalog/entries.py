@@ -171,8 +171,9 @@ class FallbackSource:
 
     url: str
     id: str = field(default_factory=new_source_channel_id)  # UUID v4, nu se schimbă niciodată
-    workflow: dict[str, Any] | None = None  # conținut opac în această etapă
-    workflow_version: int | None = None     # are sens doar împreună cu `workflow`
+    workflow: Any = None                    # None = fără; altceva se păstrează chiar dacă e stricat
+    workflow_version: int | None = None     # numărul înregistrării; are sens doar cu `workflow`
+    workflow_url: str = ""                  # URL-ul sursei pentru care s-a înregistrat
 
     @classmethod
     def from_dict(cls, raw: Any) -> "FallbackSource | None":
@@ -182,13 +183,13 @@ class FallbackSource:
         if not isinstance(raw, dict) or not _str(raw.get("url")):
             return None
         workflow = raw.get("workflow")
-        if not isinstance(workflow, dict):
-            workflow = None
+        # Un workflow deteriorat NU devine „fără workflow”: ar intra pe fluxul generic.
         return cls(
             url=_str(raw.get("url")),
             id=_source_channel_id(raw.get("id")),
             workflow=copy.deepcopy(workflow),
             workflow_version=None if workflow is None else _workflow_version(raw.get("workflow_version")),
+            workflow_url="" if workflow is None else _str(raw.get("workflow_url")),
         )
 
 

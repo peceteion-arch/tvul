@@ -191,7 +191,8 @@ def test_reloaded_iframe_and_frame_navigate_is_only_awaited(site):
     workflow = flow(
         click(1, [loc("id", "go")], [step(f"{site.base}/first", box)]),
         {"seq": 2, "type": "frame_navigate", "after_seq": 1,
-         "frame": {"url": f"{site.base}/second?t=1", "chain": None}},
+         "frame": {"url": f"{site.base}/second?t=1",
+                   "chain": [step(f"{site.base}/second?t=1", box)]}},
         click(3, [loc("id", "go2")], [step(f"{site.base}/second?t=1", box)]))
     result = replay(site, "reload", workflow)
     assert result.ok and result.detail == ""
@@ -218,14 +219,18 @@ def test_invalid_or_unsupported_workflow_is_not_executed(site, broken):
 # ---------- integrarea cu testarea surselor ----------
 
 def source(site, name, workflow=None):
-    return FallbackSource(url=f"{site.base}/{name}", workflow=workflow,
-                          workflow_version=1 if workflow else None)
+    url = f"{site.base}/{name}"
+    if isinstance(workflow, dict):
+        workflow = {**workflow, "initial_url": url}
+    return FallbackSource(url=url, workflow=workflow,
+                          workflow_version=None if workflow is None else 1)
 
 
 def player_flow(site):
     return flow(click(1, [loc("id", "open")]),
                 {"seq": 2, "type": "frame_navigate", "after_seq": 1,
-                 "frame": {"url": f"{site.base}/player", "chain": []}},
+                 "frame": {"url": f"{site.base}/player",
+                           "chain": [step(f"{site.base}/player", loc("id", "f"))]}},
                 click(3, [loc("id", "play")], [step(f"{site.base}/player", loc("id", "f"))]))
 
 

@@ -102,7 +102,10 @@ def test_dialog_keeps_ids_and_workflow_on_move_edit_add_remove(dialog):
 
     dialog._index = lambda: 0
     dialog._ask = lambda initial="", skip=None: "http://nou/"
+    warnings = []
+    dialog._warn = warnings.append
     dialog.edit()
+    assert len(warnings) == 1 and "Reînregistrează" in warnings[0]
     edited = _saved(dialog)[0]
     assert (edited.id, edited.url, edited.workflow, edited.workflow_version) == (
         second, "http://nou/", FLOW, 1)
@@ -163,7 +166,7 @@ def test_invalid_and_incomplete_items(tmp_path):
     sources = store.records["a"].fallback_sources + store.records["b"].fallback_sources
     assert [s.url for s in sources] == ["http://f1/", "http://f2/", "http://f3/", "http://f4/"]
     assert sources[0].id == same and len({s.id for s in sources}) == 4
-    assert (sources[1].workflow, sources[1].workflow_version) == (None, None)
+    assert (sources[1].workflow, sources[1].workflow_version) == ("stricat", 2)
     assert (sources[2].workflow, sources[2].workflow_version) == (FLOW, None)
     assert [s.id for s in _load(path).records["a"].fallback_sources] == _ids(store.records["a"])
 
