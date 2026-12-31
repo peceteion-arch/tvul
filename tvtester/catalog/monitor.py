@@ -399,6 +399,15 @@ class Monitor:
             record.attempts -= 1
             record.refresh_due = _iso(self.clock())  # reia de unde a rămas când se reactivează
 
+    def hold_fallback(self, key: str) -> None:
+        """Canalul ocupă slotul Chrome și în etapa fallback; încercarea NU se numără din nou."""
+        self.inflight.add(key)
+
+    def release_fallback(self, key: str) -> None:
+        """Eliberează slotul; pauza dintre capturi curge de la terminarea fallback-ului."""
+        self.inflight.discard(key)
+        self._last_start = self.clock()
+
     def note_antibot(self) -> None:
         """Semnal din afară (ex. reîmprospătarea manuală a dat peste anti-bot): pauză pentru toți."""
         self._pause(self.policy.antibot_pause_min, "protecție anti-bot detectată pe site")

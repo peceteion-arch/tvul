@@ -340,6 +340,11 @@ class StreamStore:
         self.records[key] = fresh
         return True
 
+    def adopt_fallback(self, key: str, found: dict) -> None:
+        """Salvează în memorie streamul găsit de fallback; motorul l-a validat deja cu FFmpeg."""
+        self.set_found(key, found["url"], found.get("referer", ""))
+        self.apply_check(key, ST_OK, "decodat cu FFmpeg")
+
     def apply_check(self, key: str, status: str, detail: str = "") -> None:
         record = self.records.get(key)
         if record is None:

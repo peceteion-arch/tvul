@@ -26,8 +26,7 @@ from ...catalog.entries import (
 )
 from ...catalog.m3u_import import import_live_m3u
 from ...catalog.monitor import parse_interval_text
-from ...engine.fallback import FALLBACK_SOURCE_S
-from ...engine.fallback_player import ACCESS_WAIT_S
+from ...engine.fallback import fallback_limit_s, next_run_id
 from ...export.m3u import build_live_playlist, select_export_items, write_text
 from ...models import Event, Kind
 from ...recheck import CheckItem, CheckResult, RecheckJob, check_stream
@@ -36,7 +35,7 @@ from ...util import humanize_age, is_http_url
 from ..epg_picker import EpgPicker
 from ..monitor_driver import CaptureSlot, MonitorDriver
 from ..theme import bs, style_menu, ttk
-from ..fallback_dialog import FallbackDialog, next_run_id
+from ..fallback_dialog import FallbackDialog
 from .base import BaseTab
 
 STATUS_LABELS = {
@@ -838,6 +837,12 @@ class PlaylistTab(BaseTab):
                 self.app.log_line(Kind.INFO, f"{entry.display_name if entry else key}: {event.message}")
                 return True
         if event.kind == Kind.FALLBACK:
+            driver = getattr(self, "driver", None)
+            key = driver.fallback_key(event.data["run_id"]) if driver is not None else None
+            if key is not None:
+                entry = self.app.catalog.get(key)
+                self.app.log_line(Kind.INFO, f"{entry.display_name if entry else key}: {event.message}")
+                return True
             if self.fallback_dialog is not None:
                 self.fallback_dialog.on_event(event.data)
             return False  # rămâne și în log
@@ -1006,9 +1011,9 @@ class PlaylistTab(BaseTab):
 
         for key, slot in list(run.inflight.items()):
             # Plasă de siguranță: engine-ul are propriul timeout, dar nu ne bazăm doar pe el.
-            limit = (slot.sources * (FALLBACK_SOURCE_S + ACCESS_WAIT_S)
-                     if slot.sources else settings.refresh_timeout_s)
-            overdue = now - slot.started > limit + 30
+            limit = (fallback_limit_s(slot.sources)
+                     if slot.sources else settings.refresh_timeout_s + 30)
+            overdue = now - slot.started > limit
             if slot.future.done() or overdue:
                 if not slot.future.done():
                     slot.future.cancel()
@@ -1102,6 +1107,9 @@ class PlaylistTab(BaseTab):
         dialog = self.fallback_dialog
         if dialog is not None and dialog.key == key:
             dialog.stop()  # nu testăm același canal de două ori în paralel
+        driver = getattr(self, "driver", None)
+        if driver is not None:
+            driver.cancel_fallback(key)
 
         run_id = next_run_id()
         future = self.app.safe(self.app.browser.test_fallbacks, key, sources, run_id)
@@ -1131,8 +1139,7 @@ class PlaylistTab(BaseTab):
             self.app.log_line(Kind.INFO, f"{name}: stream schimbat între timp; ignor rezultatul fallback.")
             return
 
-        self.app.streams.set_found(key, url, found.get("referer", ""))
-        self.app.streams.apply_check(key, ST_OK, "decodat cu FFmpeg")
+        self.app.streams.adopt_fallback(key, found)
         run.captured += 1
         self.app.save_streams()
         self.app.notify_stream_changed(key, source=self)

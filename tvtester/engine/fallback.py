@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 
 from playwright.async_api import Error as PlaywrightError
 
@@ -18,7 +19,7 @@ from ..models import Kind, StreamCandidate
 from ..util import first_line, is_http_url, shorten
 from .candidates import mask_url
 from .capture import AntiBotDetected, check_antibot, close_page
-from .fallback_player import AccessClock, AccessUnavailable, GatedPlayer
+from .fallback_player import ACCESS_WAIT_S, AccessClock, AccessUnavailable, GatedPlayer
 from .fallback_probe import PAGE, CandidateTracker, is_good  # noqa: F401 - is_good reexportat
 from .workflow_replayer import INCOMPATIBLE, WorkflowReplayer, source_problem
 
@@ -38,6 +39,19 @@ class FallbackStatus:
     VALIDATING = "VALIDATING"
     GOOD = "GOOD"
     FAILED = "FAILED"
+
+
+_RUN_IDS = itertools.count(1)
+
+
+def next_run_id() -> int:
+    """ID unic al unei testări; evenimentele altor rulări se ignoră."""
+    return next(_RUN_IDS)
+
+
+def fallback_limit_s(sources: int) -> float:
+    """Plasa de siguranță a apelantului: limitele engine-ului, inclusiv așteptarea utilizatorului."""
+    return sources * (FALLBACK_SOURCE_S + ACCESS_WAIT_S) + 30
 
 
 def is_direct_media_url(url: str) -> bool:

@@ -3,24 +3,18 @@
 from __future__ import annotations
 
 import copy
-import itertools
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 
 from ..catalog.entries import ST_OK, FallbackSource
 from ..catalog.workflow import click_count
+from ..engine.fallback import next_run_id
 from ..engine.workflow_replayer import change_url, source_problem
 from ..engine.candidates import mask_url
 from ..models import Kind
 from ..util import is_http_url
 from .theme import ttk
 
-_RUN_IDS = itertools.count(1)
-
-
-def next_run_id() -> int:
-    """ID unic de testare, comun ferestrei și reîmprospătării automate."""
-    return next(_RUN_IDS)
 
 
 class FallbackDialog:
@@ -177,6 +171,9 @@ class FallbackDialog:
         items = self._records()   # sursele complete: ID, URL, workflow
         if not items or self._locked():
             return
+        driver = getattr(getattr(self, "tab", None), "driver", None)
+        if driver is not None:
+            driver.cancel_fallback(self.key)   # nu testăm același canal de două ori în paralel
         self.results.clear()
         self.refresh()
         self.run_id = next_run_id()
